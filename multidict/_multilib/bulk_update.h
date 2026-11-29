@@ -873,13 +873,71 @@ typedef struct {
     PyObject* value;
 } seq_item_t;
 
+/* The pairs of a mapping, the way dict() builds them: items() when the
+   mapping has one, otherwise the keys() and __getitem__() pair that is all
+   the mapping protocol requires. A mapping without items() used to reach the
+   sequence protocol instead, so an iterable one had its keys parsed as
+   pairs. Returns NULL with an exception set when seq is not a mapping,
+   letting the caller fall back to the sequence protocol. */
+static PyObject*
+_md_mapping_items(PyObject* seq)
+{
+    PyObject* items_method = NULL;
+    int has_items =
+        PyObject_GetOptionalAttrString(seq, "items", &items_method);
+    if (UNLIKELY(has_items < 0)) {
+        return NULL;
+    }
+    if (has_items) {
+        // One C call beats a __getitem__() per key, and an items() that
+        // raises keeps raising through PyMapping_Items().
+        Py_DECREF(items_method);
+        return PyMapping_Items(seq);
+    }
+    PyObject* keys = PyMapping_Keys(seq);
+    if (keys == NULL) {
+        return NULL;
+    }
+    PyObject* items = PyList_New(0);
+    if (UNLIKELY(items == NULL)) {
+        Py_DECREF(keys);
+        return NULL;
+    }
+    for (Py_ssize_t i = 0;; ++i) {
+        /* Re-read the length every iteration: keys() handed out its own
+           list, and the __getitem__() below runs arbitrary Python that can
+           shrink it. */
+        if (i >= PyList_GET_SIZE(keys)) {
+            break;
+        }
+        PyObject* key = list_getitem_ref(keys, i);
+        if (LIST_ITEM_GONE(key)) {
+            Py_CLEAR(items);
+            break;
+        }
+        PyObject* value = PyObject_GetItem(seq, key);
+        PyObject* pair = value == NULL ? NULL : PyTuple_Pack(2, key, value);
+        Py_XDECREF(value);
+        Py_DECREF(key);
+        if (UNLIKELY(pair == NULL) ||
+            UNLIKELY(PyList_Append(items, pair) < 0)) {
+            Py_XDECREF(pair);
+            Py_CLEAR(items);
+            break;
+        }
+        Py_DECREF(pair);
+    }
+    Py_DECREF(keys);
+    return items;
+}
+
 static int
 _md_seq_prepare(PyObject* seq, seq_iter_t* it)
 {
     PyObject* items = NULL;
 
     if (!PyList_CheckExact(seq) && !PyTuple_CheckExact(seq)) {
-        items = PyMapping_Items(seq);
+        items = _md_mapping_items(seq);
         if (items != NULL) {
             seq = items;
         } else {

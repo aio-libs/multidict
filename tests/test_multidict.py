@@ -189,6 +189,45 @@ class BaseMultiDictTest:
         assert list(d.values()) == ["value1"]
         assert list(d.items()) == [("key", "value1")]
 
+    def test_instantiate__from_mapping_without_items(
+        self,
+        cls: type[MultiDict[str]],
+    ) -> None:
+        """A mapping needs keys() and __getitem__(), as dict() does, and no
+        items() method."""
+
+        class KeysOnlyMapping:
+            def keys(self) -> list[str]:
+                return ["key1", "key2"]
+
+            def __getitem__(self, key: str) -> str:
+                return {"key1": "value1", "key2": "value2"}[key]
+
+        d = cls(KeysOnlyMapping())
+
+        assert list(d.items()) == [("key1", "value1"), ("key2", "value2")]
+
+    def test_instantiate__from_iterable_mapping_without_items(
+        self,
+        cls: type[MultiDict[str]],
+    ) -> None:
+        """Iterating such a mapping yields its keys, which are not the
+        (key, value) pairs the sequence protocol expects."""
+
+        class IterableKeysOnlyMapping:
+            def keys(self) -> list[str]:
+                return ["ab", "cd"]
+
+            def __getitem__(self, key: str) -> str:
+                return key.upper()
+
+            def __iter__(self) -> Iterator[str]:
+                return iter(self.keys())
+
+        d = cls(IterableKeysOnlyMapping())
+
+        assert list(d.items()) == [("ab", "AB"), ("cd", "CD")]
+
     def test_instantiate__with_kwargs(
         self,
         cls: type[MultiDict[str]],
