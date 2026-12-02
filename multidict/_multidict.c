@@ -335,7 +335,6 @@ multidict_copy(MultiDictObject* self)
 PyDoc_STRVAR(multidict_to_dict_doc,
              "Return a dict with lists of all values for each key.");
 
-/* Tail-called by the MultiDictProxy copy. */
 static PyObject*
 multidict_to_dict(MultiDictObject* self)
 {
@@ -1436,7 +1435,10 @@ multidict_proxy_reduce(MultiDictProxyObject* self)
 static PyObject*
 multidict_proxy_to_dict(MultiDictProxyObject* self)
 {
-    return multidict_to_dict(self->md);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_to_dict(md);
+    Py_DECREF(md);
+    return ret;
 }
 
 static Py_ssize_t

@@ -149,6 +149,28 @@ def test_proxy_reinitialized_by_value_keeps_old_target_alive(
     assert ref() is None
 
 
+def test_proxy_reinitialized_by_key_hash_keeps_old_target_alive(
+    multidict_module: types.ModuleType,
+) -> None:
+    alive: list[bool] = []
+
+    class Key(str):
+        def __hash__(self) -> int:
+            proxy.__init__(multidict_module.MultiDict())
+            alive.append(ref() is not None)
+            return str.__hash__(self)
+
+    target = multidict_module.MultiDict([(Key("a"), 1)])
+    ref = weakref.ref(target)
+    proxy = multidict_module.MultiDictProxy(target)
+    del target
+
+    assert proxy.to_dict() == {"a": [1]}
+    assert alive == [True]
+    gc.collect()
+    assert ref() is None
+
+
 def test_create_cimultidict_proxy_from_nonmultidict(
     multidict_module: types.ModuleType,
 ) -> None:
