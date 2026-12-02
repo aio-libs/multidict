@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, cast
@@ -383,3 +384,78 @@ def test_reinit_finalizer_vs_lock_free_readers(
     assert len(d) == 0 and not d
     assert not unraisable
     assert refs and all(r() is None for r in refs)
+
+
+@pytest.mark.threaded
+def test_proxy_reinit_vs_readers(
+    any_multidict_class_name: str, multidict_module: types.ModuleType
+) -> None:
+    """Re-initialize a shared proxy while other threads read through it.
+
+    The proxy's methods, and everything taking a proxy as an argument,
+    read its target with a plain load, and __init__() dropped the old one
+    at once, so on free-threaded builds a reader could use a freed
+    multidict.
+    """
+    cls_name = any_multidict_class_name
+    cls = getattr(multidict_module, cls_name)
+    proxy_cls = getattr(multidict_module, f"{cls_name}Proxy")
+    keys = [f"k{i}" for i in range(16)]
+    n_readers = 4
+    rounds = 200
+
+    def target(gen: int) -> Any:
+        return cls((k, gen) for k in keys)
+
+    proxy = proxy_cls(target(0))
+    empty = cls()
+    stop = threading.Event()
+    ready = threading.Barrier(n_readers + 1, timeout=60)
+
+    def writer() -> int:
+        ready.wait()
+        gen = 0
+        while not stop.is_set():
+            gen += 1
+            proxy.__init__(target(gen))
+        return gen
+
+    def reader() -> int:
+        ready.wait()
+        scratch = cls()
+        for _ in range(rounds):
+            gen = proxy["k0"]
+            assert proxy.get("k1") >= gen
+            assert proxy.getone("k2") >= gen
+            assert len(proxy.getall("k3")) == 1
+            assert "k4" in proxy and "missing" not in proxy
+            assert len(proxy) == len(keys)
+            assert list(proxy) == keys
+            assert list(proxy.keys()) == keys
+            assert len(proxy.items()) == len(proxy.values()) == len(keys)
+            assert len(proxy.copy()) == len(proxy.to_dict()) == len(keys)
+            assert proxy != empty and empty != proxy
+            assert repr(proxy).startswith(f"<{cls_name}Proxy(")
+            # The paths that take the proxy as an argument.
+            assert len(cls(proxy)) == len(proxy_cls(proxy)) == len(keys)
+            scratch.__init__(proxy)
+            scratch.update(proxy)
+            scratch.extend(proxy)
+            assert len(scratch) == 2 * len(keys)
+            assert multidict_module.getversion(proxy) > 0
+        return rounds
+
+    with ThreadPoolExecutor(max_workers=n_readers + 1) as executor:
+        write = executor.submit(writer)
+        futures = [executor.submit(reader) for _ in range(n_readers)]
+        deadline = time.monotonic() + 300
+        try:
+            done = [
+                f.result(timeout=max(0.0, deadline - time.monotonic())) for f in futures
+            ]
+        finally:
+            stop.set()
+        gens = write.result(timeout=60)
+
+    assert done == [rounds] * n_readers
+    assert gens > 0 and proxy["k0"] == gens

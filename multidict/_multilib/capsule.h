@@ -22,13 +22,11 @@ extern "C" {
 // Read-only entry points accept a MultiDict, CIMultiDict, MultiDictProxy or
 // CIMultiDictProxy alike, unlike __MULTIDICT_VALIDATION_CHECK above (used by
 // the mutators, which reject proxies since there is nothing to mutate
-// through a read-only view).
-#define __MULTIDICT_RESOLVE_ANY(SELF, STATE, MD, ON_FAIL)                  \
-    if (AnyMultiDict_Check(((mod_state*)STATE), (SELF))) {                 \
-        (MD) = (MultiDictObject*)(SELF);                                   \
-    } else if (AnyMultiDictProxy_Check(((mod_state*)STATE), (SELF))) {     \
-        (MD) = ((MultiDictProxyObject*)(SELF))->md;                        \
-    } else {                                                               \
+// through a read-only view). A proxy's target comes with a reference in
+// HOLD, which the caller drops.
+#define __MULTIDICT_RESOLVE_ANY(SELF, STATE, MD, HOLD, ON_FAIL)            \
+    (MD) = resolve_any_multidict(((mod_state*)STATE), (SELF), &(HOLD));    \
+    if (UNLIKELY((MD) == NULL)) {                                          \
         PyErr_Format(PyExc_TypeError,                                      \
                      #SELF                                                 \
                      " should be a MultiDict, CIMultiDict, "               \
@@ -75,9 +73,11 @@ IStr_FromUnicode(void* state_, PyObject* str)
 static uint64_t
 MultiDict_GetVersion(void* state_, PyObject* self)
 {
-    MultiDictObject* md;
-    __MULTIDICT_RESOLVE_ANY(self, state_, md, 0);
-    return load_version(md);
+    MultiDictObject *md, *hold;
+    __MULTIDICT_RESOLVE_ANY(self, state_, md, hold, 0);
+    uint64_t version = load_version(md);
+    Py_XDECREF(hold);
+    return version;
 }
 
 /* ==== MultiDict / CIMultiDict / proxy type objects ==== */
@@ -159,9 +159,10 @@ _proxy_new(mod_state* state, PyObject* arg, bool is_ci)
         state,
         is_ci ? state->CIMultiDictProxyType : state->MultiDictProxyType);
     if (UNLIKELY(self == NULL)) {
+        Py_DECREF(md);
         return NULL;
     }
-    self->md = (MultiDictObject*)Py_NewRef(md);
+    init_proxy_target(self, md);
     return (PyObject*)self;
 }
 
@@ -182,17 +183,21 @@ CIMultiDictProxy_New(void* state_, PyObject* arg)
 static Py_ssize_t
 MultiDict_Size(void* state_, PyObject* self)
 {
-    MultiDictObject* md;
-    __MULTIDICT_RESOLVE_ANY(self, state_, md, -1);
-    return md_len(md);
+    MultiDictObject *md, *hold;
+    __MULTIDICT_RESOLVE_ANY(self, state_, md, hold, -1);
+    Py_ssize_t ret = md_len(md);
+    Py_XDECREF(hold);
+    return ret;
 }
 
 static int
 MultiDict_Contains(void* state_, PyObject* self, PyObject* key)
 {
-    MultiDictObject* md;
-    __MULTIDICT_RESOLVE_ANY(self, state_, md, -1);
-    return md_contains(md, key);
+    MultiDictObject *md, *hold;
+    __MULTIDICT_RESOLVE_ANY(self, state_, md, hold, -1);
+    int ret = md_contains(md, key);
+    Py_XDECREF(hold);
+    return ret;
 }
 
 static int
@@ -200,9 +205,10 @@ MultiDict_GetItem(void* state_, PyObject* self, PyObject* key,
                   PyObject** result)
 {
     *result = NULL;
-    MultiDictObject* md;
-    __MULTIDICT_RESOLVE_ANY(self, state_, md, -1);
+    MultiDictObject *md, *hold;
+    __MULTIDICT_RESOLVE_ANY(self, state_, md, hold, -1);
     lookup_t found = md_get_one(md, key);
+    Py_XDECREF(hold);
     *result = found.value;
     return found.result;
 }
@@ -324,12 +330,13 @@ static Py_ssize_t
 MultiDict_ForEach(void* state_, PyObject* self, PyObject* key,
                   MultiDict_ItemVisitor visitor, void* user_data)
 {
-    MultiDictObject* md;
-    __MULTIDICT_RESOLVE_ANY(self, state_, md, -1);
-    if (key == NULL) {
-        return _md_foreach_all(md, visitor, user_data);
-    }
-    return _md_foreach_key(md, key, visitor, user_data);
+    MultiDictObject *md, *hold;
+    __MULTIDICT_RESOLVE_ANY(self, state_, md, hold, -1);
+    Py_ssize_t ret = key == NULL
+                         ? _md_foreach_all(md, visitor, user_data)
+                         : _md_foreach_key(md, key, visitor, user_data);
+    Py_XDECREF(hold);
+    return ret;
 }
 
 /* ================= Watchers ================= */
@@ -428,14 +435,14 @@ MultiDict_ClearWatcher(void* state_, int watcher_id)
 static int
 MultiDict_Watch(void* state_, int watcher_id, PyObject* self, void* user_data)
 {
-    MultiDictObject* md;
-    __MULTIDICT_RESOLVE_ANY(self, state_, md, -1);
+    MultiDictObject *md, *hold;
+    __MULTIDICT_RESOLVE_ANY(self, state_, md, hold, -1);
     uint64_t generation;
+    int ret = -1;
     if (UNLIKELY(_multidict_check_watcher_id(
                      (mod_state*)state_, watcher_id, &generation) < 0)) {
-        return -1;
+        goto done;
     }
-    int ret;
     Py_BEGIN_CRITICAL_SECTION(md);
     /* Checked again under md's lock: a clear and re-registration of this
        ID can land after the check above, together with the new owner's
@@ -449,22 +456,28 @@ MultiDict_Watch(void* state_, int watcher_id, PyObject* self, void* user_data)
         ret = md_watch_attach(md, watcher_id, user_data, generation);
     }
     Py_END_CRITICAL_SECTION();
+done:
+    Py_XDECREF(hold);
     return ret;
 }
 
 static int
 MultiDict_Unwatch(void* state_, int watcher_id, PyObject* self)
 {
-    MultiDictObject* md;
-    __MULTIDICT_RESOLVE_ANY(self, state_, md, -1);
+    MultiDictObject *md, *hold;
+    __MULTIDICT_RESOLVE_ANY(self, state_, md, hold, -1);
+    int ret = -1;
     if (UNLIKELY(_multidict_check_watcher_id(
                      (mod_state*)state_, watcher_id, NULL) < 0)) {
-        return -1;
+        goto done;
     }
     Py_BEGIN_CRITICAL_SECTION(md);
     md_watch_detach(md, watcher_id);
     Py_END_CRITICAL_SECTION();
-    return 0;
+    ret = 0;
+done:
+    Py_XDECREF(hold);
+    return ret;
 }
 
 /* =================== Capsule ==================== */
