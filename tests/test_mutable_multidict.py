@@ -126,6 +126,28 @@ class TestMutableMultiDict:
         with pytest.raises(TypeError, match="multiple values"):
             d.get("k1", **{key: "other"})
 
+    @pytest.mark.parametrize("method", ("extend", "update", "merge"))
+    def test_bulk_method__mapping_without_items(
+        self,
+        any_multidict_class: type[MultiDict[str]] | type[CIMultiDict[str]],
+        method: str,
+    ) -> None:
+        """A mapping needs keys() and __getitem__(), as dict() does, and no
+        items() method."""
+
+        class KeysOnlyMapping:
+            def keys(self) -> list[str]:
+                return ["a", "b"]
+
+            def __getitem__(self, key: str) -> str:
+                return key.upper()
+
+        d = any_multidict_class()
+
+        getattr(d, method)(KeysOnlyMapping())
+
+        assert list(d.items()) == [("a", "A"), ("b", "B")]
+
     def test_extend(
         self,
         case_sensitive_multidict_class: type[MultiDict[str | int]],

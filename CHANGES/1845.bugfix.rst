@@ -1,0 +1,3 @@
+Fixed the C extension treating a mapping without an ``items()`` method as a sequence of pairs, which split the keys of an iterable mapping into characters; it now reads ``keys()`` and ``__getitem__()``, the pair :class:`dict` accepts, matching the pure-Python implementation.
+
+-- by :user:`qianeric-backup`
