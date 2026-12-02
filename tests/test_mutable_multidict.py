@@ -6,6 +6,7 @@ import string
 import sys
 import weakref
 from collections import deque
+from collections.abc import Iterator
 from types import ModuleType
 
 import pytest
@@ -103,6 +104,28 @@ class TestMutableMultiDict:
         d.add(value="4", key="k4")
         assert d.getall("k2") == ["2"]
         assert d.getall("k4") == ["4"]
+
+    @pytest.mark.parametrize("method", ("extend", "update", "merge"))
+    def test_bulk_method__mapping_without_items(
+        self,
+        any_multidict_class: type[MultiDict[str]],
+        method: str,
+    ) -> None:
+        class KeysOnlyMapping:
+            def keys(self) -> list[str]:
+                return ["ab", "cd"]
+
+            def __getitem__(self, key: str) -> str:
+                return key.upper()
+
+            def __iter__(self) -> Iterator[str]:
+                return iter(self.keys())
+
+        d = any_multidict_class()
+
+        getattr(d, method)(KeysOnlyMapping())
+
+        assert list(d.items()) == [("ab", "AB"), ("cd", "CD")]
 
     def test_non_interned_keyword_names(
         self,

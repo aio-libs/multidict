@@ -162,6 +162,24 @@ def test_multidict_proxy_subclass_init_is_called(
     assert p == md
 
 
+class KeysOnlyMapping:
+    """The mapping protocol as dict() reads it: keys() and __getitem__()."""
+
+    def __init__(self, data: dict[str, str]) -> None:
+        self._data = data
+
+    def keys(self) -> list[str]:
+        return list(self._data)
+
+    def __getitem__(self, key: str) -> str:
+        return self._data[key]
+
+
+class IterableKeysOnlyMapping(KeysOnlyMapping):
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+
 class BaseMultiDictTest:
     def test_instantiate__empty(self, cls: type[MutableMultiMapping[str]]) -> None:
         d = cls()
@@ -189,6 +207,51 @@ class BaseMultiDictTest:
         assert list(d.keys()) == ["key"]
         assert list(d.values()) == ["value1"]
         assert list(d.items()) == [("key", "value1")]
+
+    @pytest.mark.parametrize("mapping_cls", (KeysOnlyMapping, IterableKeysOnlyMapping))
+    def test_instantiate__from_mapping_without_items(
+        self,
+        cls: type[MultiDict[str]],
+        mapping_cls: type[KeysOnlyMapping],
+    ) -> None:
+        d = cls(mapping_cls({"ab": "AB", "cd": "CD"}))
+
+        assert list(d.items()) == [("ab", "AB"), ("cd", "CD")]
+
+    def test_instantiate__from_mapping_keys_tuple(
+        self,
+        cls: type[MultiDict[str]],
+    ) -> None:
+        class KeysTupleMapping(KeysOnlyMapping):
+            def keys(self) -> tuple[str, ...]:  # type: ignore[override]
+                return tuple(self._data)
+
+        d = cls(KeysTupleMapping({"a": "A", "b": "B"}))
+
+        assert list(d.items()) == [("a", "A"), ("b", "B")]
+
+    def test_instantiate__from_mapping_items_tuple(
+        self,
+        cls: type[MultiDict[str]],
+    ) -> None:
+        class ItemsTupleMapping(KeysOnlyMapping):
+            def items(self) -> tuple[tuple[str, str], ...]:
+                return tuple(self._data.items())
+
+        d = cls(ItemsTupleMapping({"a": "A", "b": "B"}))
+
+        assert list(d.items()) == [("a", "A"), ("b", "B")]
+
+    def test_instantiate__from_mapping_getitem_raises(
+        self,
+        cls: type[MultiDict[str]],
+    ) -> None:
+        class MissingKeyMapping(KeysOnlyMapping):
+            def keys(self) -> list[str]:
+                return ["a", "missing"]
+
+        with pytest.raises(KeyError, match="missing"):
+            cls(MissingKeyMapping({"a": "A"}))
 
     def test_instantiate__with_kwargs(
         self,
