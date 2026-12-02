@@ -1,0 +1,4 @@
+Changed the :exc:`TypeError` raised for a non-:class:`str` key to name the
+class of the multidict, a subclass included, instead of a fixed
+``MultiDict`` or ``CIMultiDict``; the pure-Python ``CIMultiDict`` used to
+name ``MultiDict`` -- by :user:`asvetlov`.
