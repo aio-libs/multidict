@@ -541,6 +541,11 @@ def test_init_does_not_test_arg_truth(any_multidict_class: _MD_Classes) -> None:
     assert list(d.items()) == [("a", 1), ("b", 2)]
 
 
+def test_no_truth_value_raises() -> None:
+    with pytest.raises(ValueError, match="ambiguous"):
+        bool(_NoTruthValue())
+
+
 @pytest.mark.parametrize("method_name", ("extend", "update", "merge"))
 def test_bulk_methods_take_arg_as_a_keyword(
     any_multidict_class: _MD_Classes,
