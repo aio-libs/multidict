@@ -1,4 +1,6 @@
+import functools
 import gc
+import operator
 import sys
 import sysconfig
 import types
@@ -147,6 +149,96 @@ def test_proxy_reinitialized_by_value_keeps_old_target_alive(
     assert alive == [True]
     gc.collect()
     assert ref() is None
+
+
+def test_proxy_reinitialized_by_key_hash_keeps_old_target_alive(
+    multidict_module: types.ModuleType,
+) -> None:
+    alive: list[bool] = []
+
+    class Key(str):
+        def __hash__(self) -> int:
+            proxy.__init__(multidict_module.MultiDict())
+            alive.append(ref() is not None)
+            return str.__hash__(self)
+
+    target = multidict_module.MultiDict([(Key("a"), 1)])
+    ref = weakref.ref(target)
+    proxy = multidict_module.MultiDictProxy(target)
+    del target
+
+    assert proxy.to_dict() == {"a": [1]}
+    # PyPy can hash the key more than once while storing it.
+    assert set(alive) == {True}
+    gc.collect()
+    assert ref() is None
+
+
+class _Key(str):
+    pass
+
+
+@pytest.mark.c_extension
+@pytest.mark.parametrize(
+    ("name", "args", "expected", "returns_holder"),
+    (
+        ("keys", (), ["a", "b"], True),
+        ("items", (), [("a", 1), ("b", 2)], True),
+        ("values", (), [1, 2], True),
+        ("__iter__", (), ["a", "b"], True),
+        ("copy", (), ["a", "b"], False),
+        # A str subclass makes getall() release a new identity afterwards.
+        ("getall", (_Key("a"),), [1], False),
+    ),
+)
+def test_proxy_reinitialized_by_gc_finalizer_keeps_old_target_alive(
+    name: str, args: tuple[object, ...], expected: list[object], returns_holder: bool
+) -> None:
+    # The pure-Python proxy collects before it reads its target at all.
+    multidict_module = pytest.importorskip("multidict._multidict")
+
+    class Target(multidict_module.MultiDict):  # type: ignore[name-defined,misc]
+        pass
+
+    alive: list[bool] = []
+
+    class Trigger:
+        def __init__(self) -> None:
+            self.cycle = self
+
+        def __del__(self) -> None:
+            proxy.__init__(multidict_module.MultiDict())
+            alive.append(ref() is not None)
+
+    target = Target(a=1, b=2)
+    ref = weakref.ref(target)
+    proxy = multidict_module.MultiDictProxy(target)
+    del target
+    method = getattr(multidict_module.MultiDictProxy, name)
+    # Keep the object pools empty so that the call itself allocates.
+    other = multidict_module.MultiDictProxy(multidict_module.MultiDict(a=0))
+    hold = [method(other, *args) for _ in range(300)]
+    # Both steps run from C: a traced call from Python would allocate, a
+    # bound method or a coverage record, and collect too early.
+    steps = (
+        functools.partial(gc.set_threshold, 1),
+        functools.partial(method, proxy, *args),
+    )
+
+    threshold = gc.get_threshold()
+    gc.collect()
+    Trigger()
+    try:
+        _, result = map(operator.call, steps)
+    finally:
+        gc.set_threshold(*threshold)
+    gc.collect()
+
+    assert list(result) == expected
+    # Only 3.11 collects inside an allocation; later versions run the
+    # finalizer after the call, when only a view or iterator holds the target.
+    assert alive == [returns_holder or sys.version_info < (3, 12)]
+    del hold
 
 
 def test_create_cimultidict_proxy_from_nonmultidict(

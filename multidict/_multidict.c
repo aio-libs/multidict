@@ -313,7 +313,6 @@ multidict_tp_vectorcall(PyObject* type, PyObject* const* args, size_t nargsf,
     return (PyObject*)self;
 }
 
-/* Tail-called by the MultiDictProxy copy. */
 static PyObject*
 multidict_copy(MultiDictObject* self)
 {
@@ -335,7 +334,6 @@ multidict_copy(MultiDictObject* self)
 PyDoc_STRVAR(multidict_to_dict_doc,
              "Return a dict with lists of all values for each key.");
 
-/* Tail-called by the MultiDictProxy copy. */
 static PyObject*
 multidict_to_dict(MultiDictObject* self)
 {
@@ -1383,7 +1381,10 @@ static PyObject*
 multidict_proxy_getall(MultiDictProxyObject* self, PyObject* const* args,
                        Py_ssize_t nargs, PyObject* kwnames)
 {
-    return multidict_getall(self->md, args, nargs, kwnames);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_getall(md, args, nargs, kwnames);
+    Py_DECREF(md);
+    return ret;
 }
 
 static PyObject*
@@ -1403,25 +1404,37 @@ multidict_proxy_get(MultiDictProxyObject* self, PyObject* const* args,
 static PyObject*
 multidict_proxy_keys(MultiDictProxyObject* self)
 {
-    return multidict_keysview_new(self->md);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_keysview_new(md);
+    Py_DECREF(md);
+    return ret;
 }
 
 static PyObject*
 multidict_proxy_items(MultiDictProxyObject* self)
 {
-    return multidict_itemsview_new(self->md);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_itemsview_new(md);
+    Py_DECREF(md);
+    return ret;
 }
 
 static PyObject*
 multidict_proxy_values(MultiDictProxyObject* self)
 {
-    return multidict_valuesview_new(self->md);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_valuesview_new(md);
+    Py_DECREF(md);
+    return ret;
 }
 
 static PyObject*
 multidict_proxy_copy(MultiDictProxyObject* self)
 {
-    return multidict_copy(self->md);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_copy(md);
+    Py_DECREF(md);
+    return ret;
 }
 
 static PyObject*
@@ -1436,7 +1449,10 @@ multidict_proxy_reduce(MultiDictProxyObject* self)
 static PyObject*
 multidict_proxy_to_dict(MultiDictProxyObject* self)
 {
-    return multidict_to_dict(self->md);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_to_dict(md);
+    Py_DECREF(md);
+    return ret;
 }
 
 static Py_ssize_t
@@ -1460,7 +1476,10 @@ multidict_proxy_sq_contains(MultiDictProxyObject* self, PyObject* key)
 static PyObject*
 multidict_proxy_tp_iter(MultiDictProxyObject* self)
 {
-    return multidict_keys_iter_new(self->md, 0);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_keys_iter_new(md, 0);
+    Py_DECREF(md);
+    return ret;
 }
 
 static PyObject*
