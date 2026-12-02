@@ -1,0 +1,4 @@
+Fixed :py:meth:`~multidict.MultiDict.update` of the C extension still
+taking time quadratic in the number of entries it removed for a key when
+the same call also added enough new keys to grow the table
+-- by :user:`asvetlov`.

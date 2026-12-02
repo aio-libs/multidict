@@ -44,9 +44,11 @@ extern "C" {
    the stored str for its istr.
 
    `slot` is where the entry was found. md_post_update() takes it as is
-   while it still holds `index`, which a new table need not keep: probing
-   for each entry from its chain's start instead costs as many steps as
-   the key has entries before it, quadratic over a key's duplicates. */
+   while it still holds `index`, which a new table need not keep, so a new
+   table has update_marks_refresh_slots() find them all in one sweep:
+   probing for each entry from its chain's start instead costs as many
+   steps as the key has entries before it, quadratic over a key's
+   duplicates. */
 typedef struct _doomed_entry {
     Py_ssize_t index;
     size_t slot;
@@ -61,6 +63,7 @@ typedef struct _update_marks {
     Py_ssize_t doomed_capacity;
     Py_ssize_t reserve;  // room the first add makes; see md_reserve_batch()
     uint32_t layout_gen;
+    uint32_t slots_gen;  // the layout_gen the doomed slots are in
 } update_marks_t;
 
 static Py_ssize_t
@@ -82,6 +85,7 @@ update_marks_init(update_marks_t* marks, MultiDictObject* md, Py_ssize_t size)
     marks->doomed_capacity = 0;
     marks->reserve = size;
     marks->layout_gen = md->layout_gen;
+    marks->slots_gen = md->layout_gen;
     assert(md->batches < UINT16_MAX);
     md->batches++;
 }
@@ -173,6 +177,42 @@ update_marks_sync(update_marks_t* marks, MultiDictObject* md)
         return _update_marks_widen(marks, md);
     }
     return 0;
+}
+
+/* Out of memory, the slots stay as they are, for md_post_update() to probe
+   for those that moved. An entry deleted since gets slot 0, unread:
+   md_post_update() skips the entry first. */
+COLD static void
+_update_marks_refresh_slots(update_marks_t* marks, MultiDictObject* md)
+{
+    htkeys_t* keys = md->keys;
+    marks->slots_gen = md->layout_gen;
+    size_t* slots = PyMem_Calloc((size_t)keys->nentries, sizeof(size_t));
+    if (UNLIKELY(slots == NULL)) {
+        return;
+    }
+    Py_ssize_t nslots = htkeys_nslots(keys);
+    for (Py_ssize_t i = 0; i < nslots; i++) {
+        Py_ssize_t ix = HTKEYS_GET_INDEX(keys, keys->log2_size, i);
+        if (ix >= 0) {
+            slots[ix] = (size_t)i;
+        }
+    }
+    for (Py_ssize_t i = 0; i < marks->ndoomed; i++) {
+        assert(marks->doomed[i].index < keys->nentries);
+        marks->doomed[i].slot = slots[marks->doomed[i].index];
+    }
+    PyMem_Free(slots);
+}
+
+/* Points the doomed entries' slots at md's table, if they were found in
+   an older one. */
+static void
+update_marks_refresh_slots(update_marks_t* marks, MultiDictObject* md)
+{
+    if (marks->slots_gen != md->layout_gen && marks->ndoomed != 0) {
+        _update_marks_refresh_slots(marks, md);
+    }
 }
 
 // md got a new table

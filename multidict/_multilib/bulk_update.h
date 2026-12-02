@@ -452,6 +452,7 @@ _md_post_update_deleted(md_update_state_t* st)
         if (UNLIKELY(update_marks_sync(&st->marks, st->md) < 0)) {
             return -1;
         }
+        update_marks_refresh_slots(&st->marks, st->md);
         pass = _md_post_update_pass(st);
         if (pass != 0) {
             ret = -1;
