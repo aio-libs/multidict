@@ -1,7 +1,7 @@
+import gc
 import sys
 import sysconfig
 import types
-import gc
 import weakref
 from collections.abc import Callable
 
