@@ -179,9 +179,6 @@ update_marks_sync(update_marks_t* marks, MultiDictObject* md)
     return 0;
 }
 
-/* Out of memory, the slots stay as they are, for md_post_update() to probe
-   for those that moved. An entry deleted since gets slot 0, unread:
-   md_post_update() skips the entry first. */
 COLD static void
 _update_marks_refresh_slots(update_marks_t* marks, MultiDictObject* md)
 {
@@ -205,8 +202,6 @@ _update_marks_refresh_slots(update_marks_t* marks, MultiDictObject* md)
     PyMem_Free(slots);
 }
 
-/* Points the doomed entries' slots at md's table, if they were found in
-   an older one. */
 static void
 update_marks_refresh_slots(update_marks_t* marks, MultiDictObject* md)
 {
