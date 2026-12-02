@@ -532,6 +532,39 @@ retire_watcher(mod_state* state, int watcher_id)
 
 #endif /* Py_GIL_DISABLED */
 
+/* A new reference to the multidict a proxy of the given class wraps for
+   arg; NULL without an exception if arg is neither such a multidict nor
+   a proxy of one. */
+static inline MultiDictObject*
+multidict_proxy_target(mod_state* state, PyObject* arg, bool is_ci)
+{
+    if (is_ci ? CIMultiDict_Check(state, arg)
+              : AnyMultiDict_Check(state, arg)) {
+        return (MultiDictObject*)Py_NewRef(arg);
+    }
+    if (is_ci ? CIMultiDictProxy_Check(state, arg)
+              : AnyMultiDictProxy_Check(state, arg)) {
+        return get_proxy_target((MultiDictProxyObject*)arg);
+    }
+    return NULL;
+}
+
+/* A multidict, borrowed, or a proxy's target, whose reference also goes
+   to *hold for the caller to drop; NULL for anything else. */
+static ALWAYS_INLINE MultiDictObject*
+resolve_any_multidict(mod_state* state, PyObject* arg, MultiDictObject** hold)
+{
+    *hold = NULL;
+    if (AnyMultiDict_Check(state, arg)) {
+        return (MultiDictObject*)arg;
+    }
+    if (AnyMultiDictProxy_Check(state, arg)) {
+        *hold = get_proxy_target((MultiDictProxyObject*)arg);
+        return *hold;
+    }
+    return NULL;
+}
+
 /* A new key for a live anystr entry: readers check the identity, which
    stays. */
 static ALWAYS_INLINE void
