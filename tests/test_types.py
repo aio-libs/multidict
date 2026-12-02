@@ -1,4 +1,6 @@
+import functools
 import gc
+import operator
 import sys
 import sysconfig
 import types
@@ -169,6 +171,64 @@ def test_proxy_reinitialized_by_key_hash_keeps_old_target_alive(
     assert alive == [True]
     gc.collect()
     assert ref() is None
+
+
+@pytest.mark.c_extension
+@pytest.mark.parametrize(
+    ("name", "expected", "returns_holder"),
+    (
+        ("keys", ["a", "b"], True),
+        ("items", [("a", 1), ("b", 2)], True),
+        ("values", [1, 2], True),
+        ("__iter__", ["a", "b"], True),
+        ("copy", ["a", "b"], False),
+    ),
+)
+def test_proxy_reinitialized_by_gc_finalizer_keeps_old_target_alive(
+    name: str, expected: list[object], returns_holder: bool
+) -> None:
+    # The pure-Python proxy collects before it reads its target at all.
+    multidict_module = pytest.importorskip("multidict._multidict")
+
+    class Target(multidict_module.MultiDict):  # type: ignore[name-defined,misc]
+        pass
+
+    alive: list[bool] = []
+
+    class Trigger:
+        def __init__(self) -> None:
+            self.cycle = self
+
+        def __del__(self) -> None:
+            proxy.__init__(multidict_module.MultiDict())
+            alive.append(ref() is not None)
+
+    target = Target(a=1, b=2)
+    ref = weakref.ref(target)
+    proxy = multidict_module.MultiDictProxy(target)
+    del target
+    method = getattr(multidict_module.MultiDictProxy, name)
+    # Keep the object pools empty so that the call itself allocates.
+    other = multidict_module.MultiDictProxy(multidict_module.MultiDict())
+    hold = [method(other) for _ in range(300)]
+    # Both steps run from C: a traced call from Python would allocate, a
+    # bound method or a coverage record, and collect too early.
+    steps = (functools.partial(gc.set_threshold, 1), functools.partial(method, proxy))
+
+    threshold = gc.get_threshold()
+    gc.collect()
+    Trigger()
+    try:
+        _, result = map(operator.call, steps)
+    finally:
+        gc.set_threshold(*threshold)
+    gc.collect()
+
+    assert list(result) == expected
+    # Only 3.11 collects inside an allocation; later versions run the
+    # finalizer after the call, when only a view or iterator holds the target.
+    assert alive == [returns_holder or sys.version_info < (3, 12)]
+    del hold
 
 
 def test_create_cimultidict_proxy_from_nonmultidict(
