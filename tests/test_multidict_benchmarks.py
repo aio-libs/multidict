@@ -1046,6 +1046,34 @@ def test_cimultidict_update_istr_with_duplicates(
 
 
 @pytest.mark.benchmark_shard_2
+def test_multidict_update_str_many_duplicates(
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
+) -> None:
+    base_md = any_multidict_class(("x-a", str(i)) for i in range(2000))
+
+    @benchmark
+    def _run() -> None:
+        for _ in range(10):
+            md = base_md.copy()
+            md.update(iter([("x-a", "2")]))
+
+
+@pytest.mark.benchmark_shard_2
+def test_multidict_update_str_many_duplicates_growing(
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
+) -> None:
+    # The new keys grow the table after the duplicates were doomed.
+    base_md = any_multidict_class(("x-a", str(i)) for i in range(2000))
+    items = [("x-a", "2")] + [(f"k{i}", str(i)) for i in range(2000)]
+
+    @benchmark
+    def _run() -> None:
+        for _ in range(10):
+            md = base_md.copy()
+            md.update(iter(items))
+
+
+@pytest.mark.benchmark_shard_2
 def test_multidict_merge_str(
     benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:

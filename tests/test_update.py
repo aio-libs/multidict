@@ -330,17 +330,30 @@ def test_update_marks_outgrow_the_table(
     assert list(d.items()) == [("a", 1), ("a", 2)] + items[1:-1]
 
 
+@pytest.mark.parametrize("key_type", ["str", "istr", "str_subclass"])
 @pytest.mark.parametrize("grow", [False, True])
 def test_update_removes_many_duplicates(
-    any_multidict_class: type[MultiDict[object]], grow: bool
+    any_multidict_class: type[MultiDict[object]],
+    case_insensitive_str_class: type[str],
+    grow: bool,
+    key_type: str,
 ) -> None:
     # Every "a" but the first is doomed on one long probe chain. The
     # generator has no length hint, so nothing is reserved up front and
     # with grow the table is rebuilt mid-batch, after the doomed entries
     # were marked: the slots they were found in no longer hold them.
-    d = any_multidict_class([("a", i) for i in range(1000)] + [("b", 0)])
-    new = [(f"k{i}", i) for i in range(2000)] if grow else []
-    d.update(pair for pair in [("a", -1)] + new)
+    # The key types cover the compact and KIND_ANYSTR tables of both
+    # classes.
+    key_classes: dict[str, type[str]] = {
+        "str": str,
+        "istr": case_insensitive_str_class,
+        "str_subclass": _StrSubclass,
+    }
+    key_class = key_classes[key_type]
+    a = key_class("a")
+    d = any_multidict_class([(a, i) for i in range(1000)] + [(key_class("b"), 0)])
+    new = [(key_class(f"k{i}"), i) for i in range(2000)] if grow else []
+    d.update(pair for pair in [(a, -1)] + new)
     assert list(d.items()) == [("a", -1), ("b", 0)] + new
     assert d.getall("a") == [-1]
 
