@@ -9,11 +9,12 @@ import sys
 import threading
 import time
 import weakref
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, KeysView, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, TypeVar, cast
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -545,6 +546,96 @@ class BaseMultiDictTest:
         d2 = BadMapping()
         with pytest.raises(ZeroDivisionError):
             d1 == d2
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            pytest.param(Mock(), id="mock"),
+            pytest.param(SimpleNamespace(keys=[]), id="keys-attribute"),
+            pytest.param(SimpleNamespace(keys=lambda: ["a"]), id="keys-method"),
+            pytest.param([("a", 1)], id="list"),
+        ],
+    )
+    def test_eq_not_a_mapping(
+        self, cls: type[MultiDict[int]] | type[CIMultiDict[int]], other: object
+    ) -> None:
+        d = cls(a=1)
+
+        assert d != other
+        assert other != d
+        assert not d == other
+
+    def test_eq_unregistered_duck_mapping(
+        self, cls: type[MultiDict[int]] | type[CIMultiDict[int]]
+    ) -> None:
+        class Duck:
+            def keys(self) -> list[str]:
+                return ["a"]
+
+            def __getitem__(self, key: str) -> int:
+                return 1
+
+            def __len__(self) -> int:
+                return 1
+
+        duck = Duck()
+        assert (duck.keys(), duck["a"], len(duck)) == (["a"], 1, 1)
+
+        d = cls(a=1)
+        assert d != duck
+        assert not d == duck
+
+    def test_eq_reflected(
+        self, cls: type[MultiDict[int]] | type[CIMultiDict[int]]
+    ) -> None:
+        d = cls(a=1)
+
+        assert d == ANY
+        assert ANY == d
+        assert not d != ANY
+
+    def test_eq_mapping_uses_get(
+        self, cls: type[MultiDict[int]] | type[CIMultiDict[int]]
+    ) -> None:
+        class GetMapping(Mapping[str, int]):
+            def __getitem__(self, key: str) -> int:
+                return 2
+
+            def __iter__(self) -> Iterator[str]:
+                yield "a"
+
+            def __len__(self) -> int:
+                return 1
+
+            def get(  # type: ignore[override]
+                self, key: str, default: object = None
+            ) -> object:
+                return {"a": 1}.get(key, default)
+
+        other = GetMapping()
+        assert (other["a"], list(other)) == (2, ["a"])
+
+        assert cls(a=1) == other
+        assert cls(b=1) != other
+
+    def test_eq_defaultdict_not_mutated(
+        self, cls: type[MultiDict[int]] | type[CIMultiDict[int]]
+    ) -> None:
+        other = defaultdict(int, b=0)
+
+        assert cls(a=0) != other
+        assert other == {"b": 0}
+
+    def test_eq_mapping_check_error(
+        self, cls: type[MultiDict[int]] | type[CIMultiDict[int]]
+    ) -> None:
+        class BadClass:
+            @property  # type: ignore[misc]
+            def __class__(self) -> type:
+                raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            cls(a=1) == BadClass()
 
     def test_ne(self, cls: type[MultiDict[str]]) -> None:
         d = cls([("key", "value1")])
