@@ -168,7 +168,8 @@ def test_proxy_reinitialized_by_key_hash_keeps_old_target_alive(
     del target
 
     assert proxy.to_dict() == {"a": [1]}
-    assert alive == [True]
+    # PyPy can hash the key more than once while storing it.
+    assert set(alive) == {True}
     gc.collect()
     assert ref() is None
 
