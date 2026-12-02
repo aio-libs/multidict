@@ -19,25 +19,21 @@ extern "C" {
 #include "state.h"
 
 COLD static PyObject*
-_err_key_type_cs(void)
+_err_key_type(MultiDictObject* md)
 {
-    PyErr_SetString(PyExc_TypeError,
-                    "MultiDict keys should be either str "
-                    "or subclasses of str");
-    return NULL;
-}
-
-COLD static PyObject*
-_err_key_type_ci(void)
-{
-    PyErr_SetString(PyExc_TypeError,
-                    "CIMultiDict keys should be either str "
-                    "or subclasses of str");
+    PyObject* name = PyType_GetName(Py_TYPE(md));
+    if (name == NULL) {
+        return NULL;
+    }
+    PyErr_Format(PyExc_TypeError,
+                 "%U keys should be either str or subclasses of str",
+                 name);
+    Py_DECREF(name);
     return NULL;
 }
 
 static inline PyObject*
-_key_to_identity_cs(mod_state* state, PyObject* key)
+_key_to_identity_cs(MultiDictObject* md, PyObject* key)
 {
     /* Inverted so the exact-str case is the fallthrough: left as written,
        GCC puts it out of line behind a taken branch and puts the subclass
@@ -46,7 +42,7 @@ _key_to_identity_cs(mod_state* state, PyObject* key)
         if (PyUnicode_Check(key)) {
             return PyUnicode_FromObject(key);
         }
-        return _err_key_type_cs();
+        return _err_key_type(md);
     }
     return Py_NewRef(key);
 }
@@ -121,18 +117,18 @@ _ascii_lower(const Py_UCS1* data, Py_ssize_t len)
 }
 
 static PyObject*
-_str_to_identity_ci(mod_state* state, PyObject* key);
+_str_to_identity_ci(MultiDictObject* md, PyObject* key);
 
 /* Anything but an ASCII exact str: rare enough in keys to keep off the
    straight line. */
 COLD static PyObject*
-_str_call_lower_ci(mod_state* state, PyObject* key)
+_str_call_lower_ci(MultiDictObject* md, PyObject* key)
 {
     if (PyUnicode_CheckExact(key)) {
-        return PyObject_CallMethodNoArgs(key, state->str_lower);
+        return PyObject_CallMethodNoArgs(key, md->state->str_lower);
     }
     if (!PyUnicode_Check(key)) {
-        return _err_key_type_ci();
+        return _err_key_type(md);
     }
     /* str.__str__(key).lower(), never a subclass's own lower(): no Python
        code runs, and the exact copy takes the ASCII path. */
@@ -140,13 +136,13 @@ _str_call_lower_ci(mod_state* state, PyObject* key)
     if (UNLIKELY(str == NULL)) {
         return NULL;
     }
-    PyObject* ret = _str_to_identity_ci(state, str);
+    PyObject* ret = _str_to_identity_ci(md, str);
     Py_DECREF(str);
     return ret;
 }
 
 static PyObject*
-_str_to_identity_ci(mod_state* state, PyObject* key)
+_str_to_identity_ci(MultiDictObject* md, PyObject* key)
 {
     /* Exact str only: a subclass's identity must be a fresh exact str. */
     if (PyUnicode_CheckExact(key) && PyUnicode_IS_ASCII(key)) {
@@ -160,7 +156,7 @@ _str_to_identity_ci(mod_state* state, PyObject* key)
         }
         return _ascii_lower(data, len);
     }
-    return _str_call_lower_ci(state, key);
+    return _str_call_lower_ci(md, key);
 }
 
 /* An exact ASCII str with no uppercase is its own identity in a
@@ -177,19 +173,19 @@ _str_borrow_identity_ci(PyObject* key)
 }
 
 static inline PyObject*
-_key_to_identity_ci(mod_state* state, PyObject* key)
+_key_to_identity_ci(MultiDictObject* md, PyObject* key)
 {
-    if (IStr_CheckExact(state, key)) {
+    if (IStr_CheckExact(md->state, key)) {
         return Py_NewRef(istr_canonical(key));
     }
-    return _str_to_identity_ci(state, key);
+    return _str_to_identity_ci(md, key);
 }
 
 static inline PyObject*
-_arg_to_key_cs(mod_state* state, PyObject* key, PyObject* identity)
+_arg_to_key_cs(MultiDictObject* md, PyObject* key, PyObject* identity)
 {
     if (UNLIKELY(!PyUnicode_Check(key))) {
-        return _err_key_type_cs();
+        return _err_key_type(md);
     }
     return Py_NewRef(key);
 }
@@ -209,25 +205,25 @@ _subclass_to_key_ci(mod_state* state, PyObject* key, PyObject* identity)
 }
 
 static inline PyObject*
-_arg_to_key_ci(mod_state* state, PyObject* key, PyObject* identity)
+_arg_to_key_ci(MultiDictObject* md, PyObject* key, PyObject* identity)
 {
-    if (IStr_CheckExact(state, key)) {
+    if (IStr_CheckExact(md->state, key)) {
         return Py_NewRef(key);
     }
     if (PyUnicode_CheckExact(key)) {
-        return IStr_New(state, key, identity);
+        return IStr_New(md->state, key, identity);
     }
     if (UNLIKELY(!PyUnicode_Check(key))) {
-        return _err_key_type_ci();
+        return _err_key_type(md);
     }
-    return _subclass_to_key_ci(state, key, identity);
+    return _subclass_to_key_ci(md->state, key, identity);
 }
 
 static inline PyObject*
 md_calc_identity(MultiDictObject* md, PyObject* key)
 {
-    if (md->is_ci) return _key_to_identity_ci(md->state, key);
-    return _key_to_identity_cs(md->state, key);
+    if (md->is_ci) return _key_to_identity_ci(md, key);
+    return _key_to_identity_cs(md, key);
 }
 
 /* The identity of key, borrowed, for a lookup that drops it before it
@@ -255,7 +251,7 @@ md_borrow_identity(MultiDictObject* md, PyObject* key)
    own identity, else a new reference to a lowercased copy, never to the
    key. */
 static PyObject*
-_str_identity_or_new_ci(mod_state* state, PyObject* key)
+_str_identity_or_new_ci(MultiDictObject* md, PyObject* key)
 {
     if (PyUnicode_CheckExact(key) && PyUnicode_IS_ASCII(key)) {
         Py_ssize_t len = PyUnicode_GET_LENGTH(key);
@@ -265,7 +261,7 @@ _str_identity_or_new_ci(mod_state* state, PyObject* key)
         }
         return _ascii_lower(data, len);
     }
-    PyObject* identity = _str_call_lower_ci(state, key);
+    PyObject* identity = _str_call_lower_ci(md, key);
     if (identity == key) {
         Py_DECREF(identity);
     }
@@ -283,10 +279,10 @@ md_identity_or_new(MultiDictObject* md, PyObject* key)
         if (IStr_CheckExact(md->state, key)) {
             return istr_canonical(key);
         }
-        return _str_identity_or_new_ci(md->state, key);
+        return _str_identity_or_new_ci(md, key);
     }
     if (UNLIKELY(!PyUnicode_CheckExact(key))) {
-        return _key_to_identity_cs(md->state, key);
+        return _key_to_identity_cs(md, key);
     }
     return key;
 }
@@ -314,9 +310,9 @@ md_calc_identity_fits(MultiDictObject* md, PyObject* key, bool* pfits)
             return Py_NewRef(istr_canonical(key));
         }
         *pfits = false;
-        return _str_to_identity_ci(md->state, key);
+        return _str_to_identity_ci(md, key);
     }
-    PyObject* identity = _key_to_identity_cs(md->state, key);
+    PyObject* identity = _key_to_identity_cs(md, key);
     *pfits = identity == key;
     return identity;
 }
@@ -349,8 +345,8 @@ md_calc_identity_hash(MultiDictObject* md, PyObject* key)
 static inline PyObject*
 md_calc_key(MultiDictObject* md, PyObject* key, PyObject* identity)
 {
-    if (md->is_ci) return _arg_to_key_ci(md->state, key, identity);
-    return _arg_to_key_cs(md->state, key, identity);
+    if (md->is_ci) return _arg_to_key_ci(md, key, identity);
+    return _arg_to_key_cs(md, key, identity);
 }
 
 /* Building the istr allocates, which can run a collection whose finalizers
@@ -366,7 +362,7 @@ _md_cache_key_ci(MultiDictObject* md, entry_t* entry)
     PyObject* identity = Py_NewRef(kind_is_compact(md->keys->kind)
                                        ? compact_key_identity_ci(entry->key)
                                        : as_anystr(entry)->identity);
-    PyObject* key = _arg_to_key_ci(md->state, old_key, identity);
+    PyObject* key = _arg_to_key_ci(md, old_key, identity);
     if (key != NULL && md->version == version &&
         PyUnicode_CheckExact(old_key)) {
         entry->key = Py_NewRef(key);

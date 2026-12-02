@@ -1,11 +1,12 @@
 """Test passing invalid arguments to the methods of the MultiDict class."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
-from multidict import MultiDict
+from multidict import MultiDict, MultiDictProxy, MultiMapping
 
 
 @dataclass(frozen=True)
@@ -247,3 +248,62 @@ def test_bulk_methods_reject_falsy_non_iterable(
     with pytest.raises(TypeError, match="not iterable"):
         getattr(d, method_name)(arg)
     assert list(d.items()) == [("a", 1)]
+
+
+_NON_STR_KEY: Any = 1
+_READ_OPS: dict[str, Callable[[MultiMapping[int]], object]] = {
+    "getitem": lambda d: d[_NON_STR_KEY],
+    "get": lambda d: d.get(_NON_STR_KEY),
+    "getone": lambda d: d.getone(_NON_STR_KEY),
+    "getall": lambda d: d.getall(_NON_STR_KEY),
+}
+_WRITE_OPS: dict[str, Callable[[MultiDict[int]], object]] = {
+    "setitem": lambda d: d.__setitem__(_NON_STR_KEY, 1),
+    "delitem": lambda d: d.__delitem__(_NON_STR_KEY),
+    "add": lambda d: d.add(_NON_STR_KEY, 1),
+    "setdefault": lambda d: d.setdefault(_NON_STR_KEY, 1),
+    "popone": lambda d: d.popone(_NON_STR_KEY),
+    "popall": lambda d: d.popall(_NON_STR_KEY),
+    "update": lambda d: d.update({_NON_STR_KEY: 1}),
+    "extend": lambda d: d.extend([(_NON_STR_KEY, 1)]),
+    "merge": lambda d: d.merge({_NON_STR_KEY: 1}),
+    "init": lambda d: type(d)({_NON_STR_KEY: 1}),
+}
+
+
+def _key_type_error(name: str) -> str:
+    return f"^{name} keys should be either str or subclasses of str$"
+
+
+@pytest.mark.parametrize("op", _READ_OPS.values(), ids=_READ_OPS.keys())
+@pytest.mark.parametrize("proxy", (False, True), ids=("direct", "proxy"))
+@pytest.mark.parametrize("subclass", (False, True), ids=("plain", "subclass"))
+def test_read_non_str_key_names_the_class(
+    any_multidict_class: type[MultiDict[int]],
+    any_multidict_proxy_class: type[MultiDictProxy[int]],
+    op: Callable[[MultiMapping[int]], object],
+    proxy: bool,
+    subclass: bool,
+) -> None:
+    """The error names the class of the multidict, a proxy's included."""
+    cls = (
+        type("MyDict", (any_multidict_class,), {}) if subclass else any_multidict_class
+    )
+    md = cls(a=1)
+    d = any_multidict_proxy_class(md) if proxy else md
+    with pytest.raises(TypeError, match=_key_type_error(cls.__name__)):
+        op(d)
+
+
+@pytest.mark.parametrize("op", _WRITE_OPS.values(), ids=_WRITE_OPS.keys())
+@pytest.mark.parametrize("subclass", (False, True), ids=("plain", "subclass"))
+def test_write_non_str_key_names_the_class(
+    any_multidict_class: type[MultiDict[int]],
+    op: Callable[[MultiDict[int]], object],
+    subclass: bool,
+) -> None:
+    cls = (
+        type("MyDict", (any_multidict_class,), {}) if subclass else any_multidict_class
+    )
+    with pytest.raises(TypeError, match=_key_type_error(cls.__name__)):
+        op(cls(a=1))
