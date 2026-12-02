@@ -161,7 +161,7 @@ _proxy_new(mod_state* state, PyObject* arg, bool is_ci)
     if (UNLIKELY(self == NULL)) {
         return NULL;
     }
-    self->md = (MultiDictObject*)Py_NewRef(md);
+    init_proxy_target(self, (MultiDictObject*)Py_NewRef(md));
     return (PyObject*)self;
 }
 

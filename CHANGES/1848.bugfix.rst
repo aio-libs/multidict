@@ -1,0 +1,5 @@
+Fixed a crash in the C extension on free-threaded Python when a thread called
+``__init__()`` on a :class:`~multidict.MultiDictProxy` or
+:class:`~multidict.CIMultiDictProxy` while another thread read through the
+same proxy, by making every proxy method take a reference to the proxied
+multidict before using it -- by :user:`asvetlov`.

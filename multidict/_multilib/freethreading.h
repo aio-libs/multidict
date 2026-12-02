@@ -299,7 +299,98 @@ retire_watcher(mod_state* state, int watcher_id)
     atomic_store_ptr(&state->watcher_data[watcher_id], NULL);
 }
 
+/* A proxy's target, replaced by a second __init__() while other threads
+   read it through the proxy. The setter swaps it in the proxy's critical
+   section and drops the old reference after leaving it, so the fallback
+   can take a reference there whenever try_get_ref() gives up. */
+COLD static MultiDictObject*
+_get_proxy_target_cs(MultiDictProxyObject* proxy)
+{
+    MultiDictObject* md;
+    Py_BEGIN_CRITICAL_SECTION(proxy);
+    md = (MultiDictObject*)Py_NewRef(proxy->md);
+    Py_END_CRITICAL_SECTION();
+    return md;
+}
+
+static ALWAYS_INLINE MultiDictObject*
+get_proxy_target(MultiDictProxyObject* proxy)
+{
+    MultiDictObject* md =
+        (MultiDictObject*)try_get_ref((PyObject**)&proxy->md);
+    if (UNLIKELY(md == NULL)) {
+        return _get_proxy_target_cs(proxy);
+    }
+    return md;
+}
+
+/* The GIL build borrows here: there only a call that may run Python code
+   needs get_proxy_target(). */
+static ALWAYS_INLINE MultiDictObject*
+acquire_proxy_target(MultiDictProxyObject* proxy)
+{
+    return get_proxy_target(proxy);
+}
+
+static ALWAYS_INLINE void
+release_proxy_target(MultiDictObject* md)
+{
+    Py_DECREF(md);
+}
+
+/* Steals the reference to md; the caller drops the returned old one. */
+static ALWAYS_INLINE MultiDictObject*
+swap_proxy_target(MultiDictProxyObject* proxy, MultiDictObject* md)
+{
+    MultiDictObject* old;
+    mark_shared((PyObject*)md);
+    Py_BEGIN_CRITICAL_SECTION(proxy);
+    old = proxy->md;
+    atomic_store_ptr((void**)&proxy->md, md);
+    Py_END_CRITICAL_SECTION();
+    return old;
+}
+
+/* A proxy no other thread can see yet. */
+static ALWAYS_INLINE void
+init_proxy_target(MultiDictProxyObject* proxy, MultiDictObject* md)
+{
+    mark_shared((PyObject*)md);
+    proxy->md = md;
+}
+
 #else /* Py_GIL_DISABLED */
+
+static ALWAYS_INLINE MultiDictObject*
+get_proxy_target(MultiDictProxyObject* proxy)
+{
+    return (MultiDictObject*)Py_NewRef(proxy->md);
+}
+
+static ALWAYS_INLINE MultiDictObject*
+acquire_proxy_target(MultiDictProxyObject* proxy)
+{
+    return proxy->md;
+}
+
+static ALWAYS_INLINE void
+release_proxy_target(MultiDictObject* Py_UNUSED(md))
+{
+}
+
+static ALWAYS_INLINE MultiDictObject*
+swap_proxy_target(MultiDictProxyObject* proxy, MultiDictObject* md)
+{
+    MultiDictObject* old = proxy->md;
+    proxy->md = md;
+    return old;
+}
+
+static ALWAYS_INLINE void
+init_proxy_target(MultiDictProxyObject* proxy, MultiDictObject* md)
+{
+    proxy->md = md;
+}
 
 static ALWAYS_INLINE uint64_t
 load_version(const MultiDictObject* md)

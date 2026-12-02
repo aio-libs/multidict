@@ -1236,8 +1236,7 @@ _multidict_proxy_set_target(mod_state* state, MultiDictProxyObject* self,
     if (md == NULL) {
         return _err_proxy_target(is_ci, arg);
     }
-    Py_INCREF(md);
-    Py_XSETREF(self->md, md);
+    Py_XDECREF(swap_proxy_target(self, (MultiDictObject*)Py_NewRef(md)));
     return 0;
 }
 
@@ -1315,7 +1314,7 @@ _multidict_proxy_new(PyTypeObject* type, PyObject* args, PyObject* kwds,
             goto fail;
         }
     }
-    ((MultiDictProxyObject*)self)->md = (MultiDictObject*)md;
+    init_proxy_target((MultiDictProxyObject*)self, (MultiDictObject*)md);
     return self;
 fail:
     Py_DECREF(self);
@@ -1370,10 +1369,13 @@ multidict_proxy_tp_vectorcall(PyObject* type, PyObject* const* args,
     if (self == NULL) {
         return NULL;
     }
-    if (_multidict_proxy_set_target(state, self, is_ci, args[0]) < 0) {
+    MultiDictObject* md = multidict_proxy_target(state, args[0], is_ci);
+    if (md == NULL) {
         Py_DECREF(self);
+        _err_proxy_target(is_ci, args[0]);
         return NULL;
     }
+    init_proxy_target(self, (MultiDictObject*)Py_NewRef(md));
     return (PyObject*)self;
 }
 
@@ -1381,7 +1383,7 @@ static PyObject*
 multidict_proxy_getall(MultiDictProxyObject* self, PyObject* const* args,
                        Py_ssize_t nargs, PyObject* kwnames)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = multidict_getall(md, args, nargs, kwnames);
     Py_DECREF(md);
     return ret;
@@ -1391,20 +1393,26 @@ static PyObject*
 multidict_proxy_getone(MultiDictProxyObject* self, PyObject* const* args,
                        Py_ssize_t nargs, PyObject* kwnames)
 {
-    return multidict_getone(self->md, args, nargs, kwnames);
+    MultiDictObject* md = acquire_proxy_target(self);
+    PyObject* ret = multidict_getone(md, args, nargs, kwnames);
+    release_proxy_target(md);
+    return ret;
 }
 
 static PyObject*
 multidict_proxy_get(MultiDictProxyObject* self, PyObject* const* args,
                     Py_ssize_t nargs, PyObject* kwnames)
 {
-    return multidict_get(self->md, args, nargs, kwnames);
+    MultiDictObject* md = acquire_proxy_target(self);
+    PyObject* ret = multidict_get(md, args, nargs, kwnames);
+    release_proxy_target(md);
+    return ret;
 }
 
 static PyObject*
 multidict_proxy_keys(MultiDictProxyObject* self)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = multidict_keysview_new(md);
     Py_DECREF(md);
     return ret;
@@ -1413,7 +1421,7 @@ multidict_proxy_keys(MultiDictProxyObject* self)
 static PyObject*
 multidict_proxy_items(MultiDictProxyObject* self)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = multidict_itemsview_new(md);
     Py_DECREF(md);
     return ret;
@@ -1422,7 +1430,7 @@ multidict_proxy_items(MultiDictProxyObject* self)
 static PyObject*
 multidict_proxy_values(MultiDictProxyObject* self)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = multidict_valuesview_new(md);
     Py_DECREF(md);
     return ret;
@@ -1431,7 +1439,7 @@ multidict_proxy_values(MultiDictProxyObject* self)
 static PyObject*
 multidict_proxy_copy(MultiDictProxyObject* self)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = multidict_copy(md);
     Py_DECREF(md);
     return ret;
@@ -1449,7 +1457,7 @@ multidict_proxy_reduce(MultiDictProxyObject* self)
 static PyObject*
 multidict_proxy_to_dict(MultiDictProxyObject* self)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = multidict_to_dict(md);
     Py_DECREF(md);
     return ret;
@@ -1458,25 +1466,34 @@ multidict_proxy_to_dict(MultiDictProxyObject* self)
 static Py_ssize_t
 multidict_proxy_mp_length(MultiDictProxyObject* self)
 {
-    return md_len(self->md);
+    MultiDictObject* md = acquire_proxy_target(self);
+    Py_ssize_t ret = md_len(md);
+    release_proxy_target(md);
+    return ret;
 }
 
 static PyObject*
 multidict_proxy_mp_subscript(MultiDictProxyObject* self, PyObject* key)
 {
-    return multidict_mp_subscript(self->md, key);
+    MultiDictObject* md = acquire_proxy_target(self);
+    PyObject* ret = multidict_mp_subscript(md, key);
+    release_proxy_target(md);
+    return ret;
 }
 
 static int
 multidict_proxy_sq_contains(MultiDictProxyObject* self, PyObject* key)
 {
-    return multidict_sq_contains(self->md, key);
+    MultiDictObject* md = acquire_proxy_target(self);
+    int ret = multidict_sq_contains(md, key);
+    release_proxy_target(md);
+    return ret;
 }
 
 static PyObject*
 multidict_proxy_tp_iter(MultiDictProxyObject* self)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = multidict_keys_iter_new(md, 0);
     Py_DECREF(md);
     return ret;
@@ -1486,7 +1503,7 @@ static PyObject*
 multidict_proxy_tp_richcompare(MultiDictProxyObject* self, PyObject* other,
                                int op)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = multidict_tp_richcompare(md, other, op);
     Py_DECREF(md);
     return ret;
@@ -1528,7 +1545,7 @@ multidict_proxy_tp_clear(MultiDictProxyObject* self)
 static PyObject*
 multidict_proxy_tp_repr(MultiDictProxyObject* self)
 {
-    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    MultiDictObject* md = get_proxy_target(self);
     PyObject* ret = md_repr(md, (PyObject*)self, true, true);
     Py_DECREF(md);
     return ret;

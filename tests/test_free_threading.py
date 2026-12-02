@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, cast
@@ -383,3 +384,61 @@ def test_reinit_finalizer_vs_lock_free_readers(
     assert len(d) == 0 and not d
     assert not unraisable
     assert refs and all(r() is None for r in refs)
+
+
+@pytest.mark.threaded
+def test_proxy_reinit_vs_readers(
+    any_multidict_class_name: str, multidict_module: types.ModuleType
+) -> None:
+    """Re-initialize a shared proxy while other threads read through it.
+
+    Every proxy method read the target with a plain load, and __init__()
+    dropped the old one at once, so on free-threaded builds a reader could
+    use a freed multidict.
+    """
+    cls_name = any_multidict_class_name
+    cls = getattr(multidict_module, cls_name)
+    proxy_cls = getattr(multidict_module, f"{cls_name}Proxy")
+    keys = [f"k{i}" for i in range(16)]
+    n_readers = 4
+
+    def target(gen: int) -> Any:
+        return cls((k, gen) for k in keys)
+
+    proxy = proxy_cls(target(0))
+    empty = cls()
+    stop = threading.Event()
+    ready = threading.Barrier(n_readers + 1, timeout=60)
+
+    def writer() -> None:
+        ready.wait()
+        for gen in range(1, 2001):
+            proxy.__init__(target(gen))
+
+    def reader() -> None:
+        ready.wait()
+        while not stop.is_set():
+            gen = proxy["k0"]
+            assert proxy.get("k1") >= gen
+            assert proxy.getone("k2") >= gen
+            assert len(proxy.getall("k3")) == 1
+            assert "k4" in proxy and "missing" not in proxy
+            assert len(proxy) == len(keys)
+            assert list(proxy) == keys
+            assert list(proxy.keys()) == keys
+            assert len(proxy.items()) == len(proxy.values()) == len(keys)
+            assert len(proxy.copy()) == len(proxy.to_dict()) == len(keys)
+            assert proxy != empty
+            assert repr(proxy).startswith(f"<{cls_name}Proxy(")
+
+    with ThreadPoolExecutor(max_workers=n_readers + 1) as executor:
+        futures = [executor.submit(reader) for _ in range(n_readers)]
+        try:
+            executor.submit(writer).result(timeout=300)
+        finally:
+            stop.set()
+        deadline = time.monotonic() + 300
+        for f in futures:
+            f.result(timeout=max(0.0, deadline - time.monotonic()))
+
+    assert proxy["k0"] == 2000
