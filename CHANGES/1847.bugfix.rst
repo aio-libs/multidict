@@ -1,7 +1,7 @@
 Fixed a use-after-free in the C extension when Python code run in the
 middle of a proxy's :meth:`~multidict.MultiDictProxy.to_dict`,
 :meth:`~multidict.MultiDictProxy.keys`, :meth:`~multidict.MultiDictProxy.items`,
-:meth:`~multidict.MultiDictProxy.values`, :meth:`~multidict.MultiDictProxy.copy`
-or iteration, such as a key's ``__hash__()`` or a finalizer run by the garbage
+:meth:`~multidict.MultiDictProxy.values`, :meth:`~multidict.MultiDictProxy.copy`,
+:meth:`~multidict.MultiDictProxy.getall` or iteration, such as a key's ``__hash__()`` or a finalizer run by the garbage
 collector on Python 3.11, called ``__init__()`` again on that proxy, releasing
 the last reference to the multidict it proxied -- by :user:`asvetlov`.

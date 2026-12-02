@@ -174,19 +174,25 @@ def test_proxy_reinitialized_by_key_hash_keeps_old_target_alive(
     assert ref() is None
 
 
+class _Key(str):
+    pass
+
+
 @pytest.mark.c_extension
 @pytest.mark.parametrize(
-    ("name", "expected", "returns_holder"),
+    ("name", "args", "expected", "returns_holder"),
     (
-        ("keys", ["a", "b"], True),
-        ("items", [("a", 1), ("b", 2)], True),
-        ("values", [1, 2], True),
-        ("__iter__", ["a", "b"], True),
-        ("copy", ["a", "b"], False),
+        ("keys", (), ["a", "b"], True),
+        ("items", (), [("a", 1), ("b", 2)], True),
+        ("values", (), [1, 2], True),
+        ("__iter__", (), ["a", "b"], True),
+        ("copy", (), ["a", "b"], False),
+        # A str subclass makes getall() release a new identity afterwards.
+        ("getall", (_Key("a"),), [1], False),
     ),
 )
 def test_proxy_reinitialized_by_gc_finalizer_keeps_old_target_alive(
-    name: str, expected: list[object], returns_holder: bool
+    name: str, args: tuple[object, ...], expected: list[object], returns_holder: bool
 ) -> None:
     # The pure-Python proxy collects before it reads its target at all.
     multidict_module = pytest.importorskip("multidict._multidict")
@@ -210,11 +216,14 @@ def test_proxy_reinitialized_by_gc_finalizer_keeps_old_target_alive(
     del target
     method = getattr(multidict_module.MultiDictProxy, name)
     # Keep the object pools empty so that the call itself allocates.
-    other = multidict_module.MultiDictProxy(multidict_module.MultiDict())
-    hold = [method(other) for _ in range(300)]
+    other = multidict_module.MultiDictProxy(multidict_module.MultiDict(a=0))
+    hold = [method(other, *args) for _ in range(300)]
     # Both steps run from C: a traced call from Python would allocate, a
     # bound method or a coverage record, and collect too early.
-    steps = (functools.partial(gc.set_threshold, 1), functools.partial(method, proxy))
+    steps = (
+        functools.partial(gc.set_threshold, 1),
+        functools.partial(method, proxy, *args),
+    )
 
     threshold = gc.get_threshold()
     gc.collect()

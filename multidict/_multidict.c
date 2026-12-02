@@ -1381,7 +1381,10 @@ static PyObject*
 multidict_proxy_getall(MultiDictProxyObject* self, PyObject* const* args,
                        Py_ssize_t nargs, PyObject* kwnames)
 {
-    return multidict_getall(self->md, args, nargs, kwnames);
+    MultiDictObject* md = (MultiDictObject*)Py_NewRef(self->md);
+    PyObject* ret = multidict_getall(md, args, nargs, kwnames);
+    Py_DECREF(md);
+    return ret;
 }
 
 static PyObject*
