@@ -555,27 +555,17 @@ multidict_tp_richcompare(MultiDictObject* self, PyObject* other, int op)
         cmp = md_eq(self, other_md);
         Py_END_CRITICAL_SECTION2();
         Py_DECREF(other_md);
+    } else if (PyDict_Check(other)) {
+        cmp = md_eq_to_mapping(self, other);
     } else {
-        bool fits = false;
-        fits = PyDict_Check(other);
-        if (!fits) {
-            PyObject* keys = PyMapping_Keys(other);
-            if (keys != NULL) {
-                Py_DECREF(keys);
-                fits = true;
-            } else if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
-                // other is not a mapping (no keys()); treat as not equal
-                PyErr_Clear();
-            } else {
-                // propagate MemoryError / KeyboardInterrupt / etc.
-                return NULL;
-            }
+        int is_mapping = PyObject_IsInstance(other, state->mapping_abc);
+        if (is_mapping < 0) {
+            return NULL;
         }
-        if (fits) {
-            cmp = md_eq_to_mapping(self, other);
-        } else {
-            cmp = 0;  // e.g., multidict is not equal to a list
+        if (!is_mapping) {
+            Py_RETURN_NOTIMPLEMENTED;
         }
+        cmp = md_eq_to_mapping(self, other);
     }
     if (cmp < 0) {
         return NULL;
@@ -1713,6 +1703,9 @@ module_traverse(PyObject* mod, visitproc visit, void* arg)
     Py_VISIT(state->str_default);
     Py_VISIT(state->str_value);
     Py_VISIT(state->none);
+    Py_VISIT(state->str_get);
+    Py_VISIT(state->sentinel);
+    Py_VISIT(state->mapping_abc);
 
     return 0;
 }
@@ -1807,6 +1800,9 @@ module_clear(PyObject* mod)
     Py_CLEAR(state->str_default);
     Py_CLEAR(state->str_value);
     Py_CLEAR(state->none);
+    Py_CLEAR(state->str_get);
+    Py_CLEAR(state->sentinel);
+    Py_CLEAR(state->mapping_abc);
 
     /* Plain function and context pointers, so a memset rather than a
        decref loop. No live multidict can reach a freed slot table anyway:
@@ -1875,6 +1871,7 @@ module_exec(PyObject* mod)
         {offsetof(mod_state, str_key), "key"},
         {offsetof(mod_state, str_default), "default"},
         {offsetof(mod_state, str_value), "value"},
+        {offsetof(mod_state, str_get), "get"},
     };
     for (size_t i = 0; i < Py_ARRAY_LENGTH(interned); i++) {
         PyObject* str = PyUnicode_InternFromString(interned[i].text);
@@ -1885,6 +1882,19 @@ module_exec(PyObject* mod)
     }
     state->none = Py_GetConstant(Py_CONSTANT_NONE);
     if (state->none == NULL) {
+        return -1;
+    }
+    state->sentinel = PyObject_CallNoArgs((PyObject*)&PyBaseObject_Type);
+    if (state->sentinel == NULL) {
+        return -1;
+    }
+    PyObject* abc = PyImport_ImportModule("collections.abc");
+    if (abc == NULL) {
+        return -1;
+    }
+    state->mapping_abc = PyObject_GetAttrString(abc, "Mapping");
+    Py_DECREF(abc);
+    if (state->mapping_abc == NULL) {
         return -1;
     }
 

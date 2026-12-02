@@ -40,6 +40,12 @@ typedef struct {
     PyObject* str_default;
     PyObject* str_value;
 
+    // Equality with a Mapping: isinstance() target, and the method and
+    // default the pure-Python other.get(key, sentinel) lookup uses.
+    PyObject* mapping_abc;
+    PyObject* str_get;
+    PyObject* sentinel;
+
     // The implicit default of setdefault(), kept so the common call does
     // not build one per invocation.
     PyObject* none;

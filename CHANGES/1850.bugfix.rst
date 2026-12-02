@@ -1,0 +1,7 @@
+Changed the C extension's equality to match the pure-Python
+implementation: it returned ``NotImplemented`` for an operand that is
+not a :class:`collections.abc.Mapping` instead of raising
+:exc:`TypeError` or comparing a duck-typed object, and looked up a
+mapping's values with ``get()``, so comparing with a
+:class:`~collections.defaultdict` stopped inserting keys into it
+-- by :user:`asvetlov`.

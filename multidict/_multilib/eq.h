@@ -196,23 +196,15 @@ md_eq(MultiDictObject* md, MultiDictObject* other)
 
 typedef struct _md_eq_to_mapping_state {
     PyObject* other;
+    mod_state* mod;
     bool eq;
 } md_eq_to_mapping_state_t;
 
 static int
-_md_eq_to_mapping_visit(void* user_data, PyObject* identity, Py_hash_t hash,
-                        PyObject* key, PyObject* value)
+_md_eq_to_mapping_match(md_eq_to_mapping_state_t* state, PyObject* value,
+                        PyObject* other_value)
 {
-    (void)identity;
-    (void)hash;
-    md_eq_to_mapping_state_t* state = (md_eq_to_mapping_state_t*)user_data;
-    PyObject* other_value;
-    int ret = PyMapping_GetOptionalItem(state->other, key, &other_value);
-    if (ret <= 0) {
-        state->eq = false;
-        return ret;
-    }
-    ret = PyObject_RichCompareBool(value, other_value, Py_EQ);
+    int ret = PyObject_RichCompareBool(value, other_value, Py_EQ);
     Py_DECREF(other_value);
     if (ret == 0) {
         state->eq = false;
@@ -221,18 +213,48 @@ _md_eq_to_mapping_visit(void* user_data, PyObject* identity, Py_hash_t hash,
 }
 
 static int
-_md_eq_to_mapping_locked(MultiDictObject* md, PyObject* other)
+_md_eq_to_dict_visit(void* user_data, PyObject* identity, Py_hash_t hash,
+                     PyObject* key, PyObject* value)
 {
-    Py_ssize_t other_len;
+    (void)identity;
+    (void)hash;
+    md_eq_to_mapping_state_t* state = (md_eq_to_mapping_state_t*)user_data;
+    PyObject* other_value;
+    int ret = PyDict_GetItemRef(state->other, key, &other_value);
+    if (ret <= 0) {
+        state->eq = false;
+        return ret;
+    }
+    return _md_eq_to_mapping_match(state, value, other_value);
+}
 
-    if (UNLIKELY(!PyMapping_Check(other))) {
-        PyErr_Format(PyExc_TypeError,
-                     "other argument must be a mapping, not %s",
-                     Py_TYPE(other)->tp_name);
+/* other.get(key, sentinel), as the pure-Python __eq__ does: a Mapping
+   need not implement __getitem__ like get(), e.g. defaultdict. */
+static int
+_md_eq_to_mapping_visit(void* user_data, PyObject* identity, Py_hash_t hash,
+                        PyObject* key, PyObject* value)
+{
+    (void)identity;
+    (void)hash;
+    md_eq_to_mapping_state_t* state = (md_eq_to_mapping_state_t*)user_data;
+    PyObject* args[] = {state->other, key, state->mod->sentinel};
+    PyObject* other_value = PyObject_VectorcallMethod(
+        state->mod->str_get, args, 3 | PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
+    if (UNLIKELY(other_value == NULL)) {
         return -1;
     }
+    if (other_value == state->mod->sentinel) {
+        Py_DECREF(other_value);
+        state->eq = false;
+        return 0;
+    }
+    return _md_eq_to_mapping_match(state, value, other_value);
+}
 
-    other_len = PyMapping_Size(other);
+static int
+_md_eq_to_mapping_locked(MultiDictObject* md, PyObject* other)
+{
+    Py_ssize_t other_len = PyObject_Size(other);
     if (UNLIKELY(other_len < 0)) {
         return -1;
     }
@@ -240,8 +262,11 @@ _md_eq_to_mapping_locked(MultiDictObject* md, PyObject* other)
         return 0;
     }
 
-    md_eq_to_mapping_state_t state = {other, true};
-    if (UNLIKELY(md_walk_all(md, true, _md_eq_to_mapping_visit, &state) < 0)) {
+    md_eq_to_mapping_state_t state = {other, md->state, true};
+    md_item_visitor_t visit = PyDict_CheckExact(other)
+                                  ? _md_eq_to_dict_visit
+                                  : _md_eq_to_mapping_visit;
+    if (UNLIKELY(md_walk_all(md, true, visit, &state) < 0)) {
         return -1;
     }
     return state.eq;
