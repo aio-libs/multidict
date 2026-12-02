@@ -1,6 +1,7 @@
 import sys
 import sysconfig
 import types
+import gc
 import weakref
 from collections.abc import Callable
 
@@ -144,6 +145,7 @@ def test_proxy_reinitialized_by_value_keeps_old_target_alive(
     operation(proxy, multidict_module.MultiDict(a=0, b=1))
 
     assert alive == [True]
+    gc.collect()
     assert ref() is None
 
 
