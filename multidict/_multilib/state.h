@@ -46,6 +46,11 @@ typedef struct {
     PyObject* str_get;
     PyObject* sentinel;
 
+    // Comparison of a keys or items view: isinstance() target, as in the
+    // pure-Python views, which inherit the rich comparisons of
+    // collections.abc.Set.
+    PyObject* set_abc;
+
     // The implicit default of setdefault(), kept so the common call does
     // not build one per invocation.
     PyObject* none;
