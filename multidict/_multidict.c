@@ -1706,6 +1706,7 @@ module_traverse(PyObject* mod, visitproc visit, void* arg)
     Py_VISIT(state->str_get);
     Py_VISIT(state->sentinel);
     Py_VISIT(state->mapping_abc);
+    Py_VISIT(state->set_abc);
 
     return 0;
 }
@@ -1803,6 +1804,7 @@ module_clear(PyObject* mod)
     Py_CLEAR(state->str_get);
     Py_CLEAR(state->sentinel);
     Py_CLEAR(state->mapping_abc);
+    Py_CLEAR(state->set_abc);
 
     /* Plain function and context pointers, so a memset rather than a
        decref loop. No live multidict can reach a freed slot table anyway:
@@ -1893,8 +1895,13 @@ module_exec(PyObject* mod)
         return -1;
     }
     state->mapping_abc = PyObject_GetAttrString(abc, "Mapping");
-    Py_DECREF(abc);
     if (state->mapping_abc == NULL) {
+        Py_DECREF(abc);
+        return -1;
+    }
+    state->set_abc = PyObject_GetAttrString(abc, "Set");
+    Py_DECREF(abc);
+    if (state->set_abc == NULL) {
         return -1;
     }
 

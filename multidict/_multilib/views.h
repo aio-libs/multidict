@@ -119,6 +119,21 @@ static PyObject*
 multidict_view_richcompare(_Multidict_ViewObject* self, PyObject* other,
                            int op)
 {
+    // Like collections.abc.Set, which the pure-Python views inherit from,
+    // only compare with a set: a list or a tuple holding the same keys is
+    // not equal to the view. Sets and views skip the isinstance() check.
+    mod_state* state = self->md->state;
+    if (!PyAnySet_Check(other) && !PyDictViewSet_Check(other) &&
+        !Py_IS_TYPE(other, state->KeysViewType) &&
+        !Py_IS_TYPE(other, state->ItemsViewType)) {
+        int is_set = PyObject_IsInstance(other, state->set_abc);
+        if (UNLIKELY(is_set < 0)) {
+            return NULL;
+        }
+        if (!is_set) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+    }
     // a keys view is shorter than its multidict when keys repeat
     Py_ssize_t self_size = PyObject_Length((PyObject*)self);
     if (UNLIKELY(self_size < 0)) {
