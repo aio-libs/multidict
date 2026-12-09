@@ -996,7 +996,7 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
             return res
         if default is not sentinel:
             return default
-        raise KeyError(f"Key not found: {key!r}")
+        raise KeyError(key)
 
     @overload
     def getone(self, key: str) -> _V: ...
@@ -1015,7 +1015,7 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
                 return e.value
         if default is not sentinel:
             return default
-        raise KeyError(f"Key not found: {key!r}")
+        raise KeyError(key)
 
     # Mapping interface #
 

@@ -4335,3 +4335,24 @@ def test_pure_python_identity_exactness() -> None:
     sub_lower = SubclassLower("AbC")
     assert type(ci._identity(sub_lower)) is str
     assert ci._identity(sub_lower) == "abc"
+
+
+def test_missing_key_error_carries_the_key(
+    any_multidict_class: type[MultiDict[str]],
+    any_multidict_proxy_class: type[MultiDictProxy[str]],
+) -> None:
+    # The KeyError names the key itself, as popone() and the C extension do.
+    md = any_multidict_class([("key", "value")])
+    proxy = any_multidict_proxy_class(md)
+    lookups: list[Callable[[], object]] = [
+        lambda: md.getall("missing"),
+        lambda: md.getone("missing"),
+        lambda: md["missing"],
+        lambda: proxy.getall("missing"),
+        lambda: proxy.getone("missing"),
+        lambda: proxy["missing"],
+    ]
+    for lookup in lookups:
+        with pytest.raises(KeyError) as exc_info:
+            lookup()
+        assert exc_info.value.args == ("missing",)

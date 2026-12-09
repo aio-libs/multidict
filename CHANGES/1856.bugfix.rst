@@ -1,0 +1,4 @@
+Changed the :exc:`KeyError` raised by ``getone()``, ``getall()`` and
+``__getitem__`` of the pure-Python implementation to carry the key itself,
+as the C extension and ``popone()`` do; it used to carry the message
+``Key not found: 'key'`` instead -- by :user:`huangwenhua`.
