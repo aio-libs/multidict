@@ -243,8 +243,8 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
         except TypeError:
             return False
         hash_ = hash(identity) & MAXSIZE
-        for slot, idx, e in self._md._keys.iter_hash(hash_):
-            if e.identity == identity and value == e.value:
+        for _, e_value in self._matches(hash_, identity):
+            if value == e_value:
                 return True
         return False
 
@@ -289,6 +289,19 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
         except TypeError:
             return None
 
+    def _matches(self, hash_: int, identity: str) -> list[tuple[str, _V]]:
+        # Materialized before any value is compared: a value's __eq__() can
+        # mutate the multidict, and a walk resumed on the index table it had
+        # then reads an entry the table no longer has.  Equal keys are first
+        # reached in insertion order; see getall().
+        matches = []
+        last = -1
+        for slot, idx, e in self._md._keys.iter_hash(hash_):
+            if idx > last and e.identity == identity:
+                matches.append((e.key, e.value))
+                last = idx
+        return matches
+
     def _tmp_set(self, it: Iterable[_T]) -> set[tuple[str, _V]]:
         tmp = set()
         for arg in it:
@@ -311,13 +324,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
             if item is None:
                 continue
             hash_, identity, key, value = item
-            matches = []
-            last = -1
-            for slot, idx, e in self._md._keys.iter_hash(hash_):
-                if idx > last and e.identity == identity:
-                    matches.append((e.key, e.value))
-                    last = idx
-            for e_key, e_value in matches:
+            for e_key, e_value in self._matches(hash_, identity):
                 if e_value == value:
                     ret.add((e_key, e_value))
         return ret
@@ -334,8 +341,8 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
             if item is None:
                 continue
             hash_, identity, key, value = item
-            for slot, idx, e in self._md._keys.iter_hash(hash_):
-                if e.identity == identity and e.value == value:
+            for _, e_value in self._matches(hash_, identity):
+                if e_value == value:
                     ret.add(arg)
                     break
         return ret
@@ -353,8 +360,8 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                 ret.add(arg)
                 continue
             hash_, identity, key, value = item
-            for slot, idx, e in self._md._keys.iter_hash(hash_):
-                if e.identity == identity and e.value == value:  # pragma: no branch
+            for _, e_value in self._matches(hash_, identity):
+                if e_value == value:  # pragma: no branch
                     break
             else:
                 ret.add(arg)
@@ -402,8 +409,8 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                 continue
 
             hash_, identity, key, value = item
-            for slot, idx, e in self._md._keys.iter_hash(hash_):
-                if e.identity == identity and e.value == value:  # pragma: no branch
+            for _, e_value in self._matches(hash_, identity):
+                if e_value == value:  # pragma: no branch
                     break
             else:
                 ret.add(arg)
@@ -429,8 +436,8 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                 continue
 
             hash_, identity, key, value = item
-            for slot, idx, e in self._md._keys.iter_hash(hash_):
-                if e.identity == identity and e.value == value:  # pragma: no branch
+            for _, e_value in self._matches(hash_, identity):
+                if e_value == value:  # pragma: no branch
                     return False
         return True
 

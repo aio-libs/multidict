@@ -1,0 +1,7 @@
+Fixed the pure-Python ``items()`` view raising :exc:`AttributeError` or
+:exc:`IndexError` out of ``in``, ``isdisjoint()``, ``|``, and ``&`` and ``-``
+with the view on the right, when the compared value's ``__eq__()`` mutated
+the multidict. Those walked the hash table while the comparison ran and
+resumed on the table the mutation had replaced; they now read the matching
+entries out first, as ``&`` with the view on the left and the C extension
+already did -- by :user:`aarav989`.
