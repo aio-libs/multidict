@@ -10,7 +10,7 @@ import threading
 import time
 import weakref
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Iterable, Iterator, KeysView, Mapping
+from collections.abc import Callable, Iterable, Iterator, KeysView, Mapping, Set
 from concurrent.futures import ThreadPoolExecutor
 from types import ModuleType, SimpleNamespace
 from typing import Any, TypeVar, cast
@@ -551,6 +551,49 @@ class BaseMultiDictTest:
         d = cls([("key", "value1")])
 
         assert d.keys() != "other"  # type: ignore[comparison-overlap]
+
+    @pytest.mark.parametrize(
+        "other",
+        (["key"], ("key",), {"key": "value1"}),
+        ids=("list", "tuple", "dict"),
+    )
+    def test_keys_not_equal_to_non_set(
+        self, cls: type[MultiDict[str]], other: object
+    ) -> None:
+        d = cls([("key", "value1")])
+
+        assert not d.keys() == other
+        assert d.keys() != other
+
+    @pytest.mark.parametrize(
+        "other",
+        ([("key", "value1")], (("key", "value1"),)),
+        ids=("list", "tuple"),
+    )
+    def test_items_not_equal_to_non_set(
+        self, cls: type[MultiDict[str]], other: object
+    ) -> None:
+        d = cls([("key", "value1")])
+
+        assert not d.items() == other
+        assert d.items() != other
+
+    @pytest.mark.parametrize(
+        "op",
+        (operator.lt, operator.le, operator.gt, operator.ge),
+        ids=("lt", "le", "gt", "ge"),
+    )
+    def test_view_order_with_non_set(
+        self, cls: type[MultiDict[str]], op: Callable[[object, object], object]
+    ) -> None:
+        d = cls([("key", "value1")])
+
+        with pytest.raises(TypeError):
+            op(d.keys(), ["key"])
+        with pytest.raises(TypeError):
+            op(["key"], d.keys())
+        with pytest.raises(TypeError):
+            op(d.items(), [("key", "value1")])
 
     def test_eq(self, cls: type[MultiDict[str]]) -> None:
         d = cls([("key", "value1")])
@@ -3916,7 +3959,8 @@ def test_non_typeerror_exceptions_are_not_swallowed() -> None:
         def __len__(self) -> int:
             raise MemoryError("boom")
 
-    # view richcompare probes len(other)
+    # view richcompare probes len(other) when other is a set
+    Set.register(BadLen)
     with pytest.raises(MemoryError):
         md.keys() <= BadLen()  # type: ignore[operator]  # noqa: B015
 
