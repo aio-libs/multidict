@@ -203,6 +203,19 @@ def test_weakrefs_do_not_survive_into_a_recycled_shell(
     assert len(collected) == ROUNDS
 
 
+def test_recycled_shells_are_traversable_when_tracked(
+    any_multidict_class: type[MultiDict[str]],
+) -> None:
+    """A debug build's PyObject_GC_Track() traverses the shell before the
+    constructor fills it in, so traversal must cope with a blank one."""
+    for _ in range(ROUNDS):
+        md = any_multidict_class(_pairs(3))
+        copy = md.copy()
+        assert gc.is_tracked(copy)
+        assert list(copy.items()) == _pairs(3)
+        del md, copy
+
+
 def test_proxies_round_trip(
     any_multidict_class: type[MultiDict[str]],
     any_multidict_proxy_class: type[MultiDictProxy[str]],

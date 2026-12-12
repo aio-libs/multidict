@@ -1,0 +1,3 @@
+Fixed a segmentation fault on a debug build of CPython, whose
+:c:func:`PyObject_GC_Track` traversed a recycled multidict before it
+was fully set up -- by :user:`asvetlov`.
