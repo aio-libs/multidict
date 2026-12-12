@@ -415,10 +415,13 @@ def test_proxy_reinit_vs_readers(
     def writer() -> int:
         ready.wait()
         gen = 0
-        while not stop.is_set():
+        # Re-initialize at least once: on a GIL build the readers can
+        # finish all their rounds before this thread first runs.
+        while True:
             gen += 1
             proxy.__init__(target(gen))
-        return gen
+            if stop.is_set():
+                return gen
 
     def reader() -> int:
         ready.wait()

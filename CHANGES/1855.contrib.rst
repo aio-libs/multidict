@@ -1,0 +1,4 @@
+Fixed the flaky ``test_proxy_reinit_vs_readers`` test, which failed on GIL
+builds when the reader threads finished before the writer thread first ran,
+by making the writer re-initialize the proxy at least once
+-- by :user:`rodrigobnogueira`.

@@ -1702,6 +1702,8 @@ module_traverse(PyObject* mod, visitproc visit, void* arg)
     Py_VISIT(state->str_key);
     Py_VISIT(state->str_default);
     Py_VISIT(state->str_value);
+    Py_VISIT(state->str_items);
+    Py_VISIT(state->str_keys);
     Py_VISIT(state->none);
     Py_VISIT(state->str_get);
     Py_VISIT(state->sentinel);
@@ -1800,6 +1802,8 @@ module_clear(PyObject* mod)
     Py_CLEAR(state->str_key);
     Py_CLEAR(state->str_default);
     Py_CLEAR(state->str_value);
+    Py_CLEAR(state->str_items);
+    Py_CLEAR(state->str_keys);
     Py_CLEAR(state->none);
     Py_CLEAR(state->str_get);
     Py_CLEAR(state->sentinel);
@@ -1873,6 +1877,8 @@ module_exec(PyObject* mod)
         {offsetof(mod_state, str_key), "key"},
         {offsetof(mod_state, str_default), "default"},
         {offsetof(mod_state, str_value), "value"},
+        {offsetof(mod_state, str_items), "items"},
+        {offsetof(mod_state, str_keys), "keys"},
         {offsetof(mod_state, str_get), "get"},
     };
     for (size_t i = 0; i < Py_ARRAY_LENGTH(interned); i++) {
