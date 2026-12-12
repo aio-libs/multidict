@@ -1690,6 +1690,59 @@ def test_items_isdisjoint_reentrant_equality(
     assert needle.observed == ["first", "second"]
 
 
+class _MutatingEq:
+    """A value whose __eq__() replaces the multidict's hash table.
+
+    The first comparison grows the table, which reindexes it, and then
+    drops the key, so a chain walk that resumes on the table it started
+    on reaches an entry that table no longer holds.
+    """
+
+    def __init__(self, md: MultiDict[str], key: str) -> None:
+        self.md = md
+        self.key = key
+        self.fired = False
+
+    def __eq__(self, other: object) -> bool:
+        if not self.fired:
+            self.fired = True
+            for _ in range(64):
+                self.md.add(self.key, "pad")
+            del self.md[self.key]
+        return False
+
+    def __hash__(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("op", "expected"),
+    (
+        (lambda md, n: ("key", n) in md.items(), lambda n: False),
+        (lambda md, n: md.items().isdisjoint([("key", n)]), lambda n: True),
+        (lambda md, n: md.items() & {("key", n)}, lambda n: set()),
+        (lambda md, n: [("key", n)] & md.items(), lambda n: set()),
+        (
+            lambda md, n: md.items() | {("key", n)},
+            lambda n: {("key", "first"), ("key", "second"), ("key", n)},
+        ),
+        (lambda md, n: [("key", n)] - md.items(), lambda n: {("key", n)}),
+    ),
+    ids=("contains", "isdisjoint", "and", "rand", "or", "rsub"),
+)
+def test_items_set_algebra_with_a_mutating_equality(
+    any_multidict_class: type[MultiDict[str]],
+    op: Callable[[MultiDict[str], object], object],
+    expected: Callable[[object], object],
+) -> None:
+    md = any_multidict_class([("key", "first"), ("key", "second")])
+    needle = _MutatingEq(md, "key")
+
+    assert op(md, needle) == expected(needle)
+    assert needle.fired
+    assert "key" not in md
+
+
 def test_create_multidict_from_existing_multidict_new_pairs() -> None:
     """Test creating a MultiDict from an existing one does not mutate the original."""
     original = MultiDict([("h1", "header1"), ("h2", "header2"), ("h3", "header3")])
