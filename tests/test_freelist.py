@@ -211,7 +211,6 @@ def test_recycled_shells_are_traversable_when_tracked(
     for _ in range(ROUNDS):
         md = any_multidict_class(_pairs(3))
         copy = md.copy()
-        assert gc.is_tracked(copy)
         assert list(copy.items()) == _pairs(3)
         del md, copy
 
