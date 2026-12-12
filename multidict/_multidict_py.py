@@ -70,12 +70,21 @@ _FREE_THREADED = hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled()
 _VERSION_LOCK = threading.Lock()
 
 
+def _proxy_target(arg: _T) -> "_T | MultiDict[Any]":
+    """Return a proxy's target, else `arg` itself.
+
+    Read once, before locking: a concurrent proxy.__init__() may retarget
+    the proxy, and reading it again in the body would reach a multidict
+    whose lock is not held, or take that lock out of `_PairLock` order."""
+    if isinstance(arg, MultiDictProxy):
+        return arg._md
+    return arg
+
+
 def _other_lock(arg: object) -> "threading.RLock | None":
     """Return the RLock backing `arg`, if it's a multidict, one of our
     own views over one, or an iterator over one, that we don't already
     own."""
-    if isinstance(arg, MultiDictProxy):
-        return arg._md._lock
     if isinstance(arg, MultiDict):
         return arg._lock
     if isinstance(arg, (_ItemsView, _KeysView, _ValuesView)):
@@ -147,6 +156,7 @@ def _locked_pair_always(fn: _F) -> _F:
 
     @functools.wraps(fn)
     def wrapper(self: Any, arg: Any = sentinel, /, *args: Any, **kwargs: Any) -> Any:  # type: ignore[misc]
+        arg = _proxy_target(arg)
         with _PairLock(self._lock, _other_lock(arg)):
             return fn(self, arg, *args, **kwargs)
 
@@ -191,6 +201,9 @@ def _locked_md_pair(fn: _F) -> _F:
 
     @functools.wraps(fn)
     def wrapper(self: Any, other: Any = None, *args: Any, **kwargs: Any) -> Any:  # type: ignore[misc]
+        if isinstance(other, MultiDictProxy):
+            # What iterating the proxy yields, from the target read once.
+            other = other._md.keys()
         with _PairLock(self._md._lock, _other_lock(other)):
             return fn(self, other, *args, **kwargs)
 
@@ -945,13 +958,8 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
     def __init__(self, arg: MDArg[_V] | _SENTINEL = sentinel, /, **kwargs: _V):
         self._incr_version()
         if not kwargs:
-            md = None
-            if isinstance(arg, MultiDictProxy):
-                md = arg._md
-            elif isinstance(arg, MultiDict):
-                md = arg
-            if md is not None and md._ci is self._ci:
-                self._from_md(md)
+            if isinstance(arg, MultiDict) and arg._ci is self._ci:
+                self._from_md(arg)
                 return
 
         it = self._parse_args(arg, kwargs)
@@ -1051,12 +1059,17 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         """Return a new view of the dictionary's values."""
         return _ValuesView(self)
 
-    @_locked_pair
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Mapping):
             return NotImplemented
         if isinstance(other, MultiDictProxy):
+            # Read once and compared with no lock held, so that `==` both
+            # locks the target and dispatches to its class's __eq__().
             return self == other._md
+        return self._eq(other)
+
+    @_locked_pair
+    def _eq(self, other: Mapping[str, object]) -> bool:
         if isinstance(other, MultiDict):
             lft = self._keys
             rht = other._keys
@@ -1151,14 +1164,9 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         kwargs: Mapping[str, _V],
     ) -> Iterator[int | _Entry[_V]]:
         identity_func = self._identity
-        if isinstance(arg, MultiDictProxy):
-            if arg._md is self:
-                arg = [(e.key, e.value) for e in self._keys.iter_entries()]
-        elif arg is self:
+        if arg is self:
             arg = [(e.key, e.value) for e in self._keys.iter_entries()]
         if arg is not sentinel:
-            if isinstance(arg, MultiDictProxy):
-                arg = arg._md
             if isinstance(arg, MultiDict):
                 yield len(arg) + len(kwargs)
                 if self._ci is not arg._ci:

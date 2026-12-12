@@ -4403,3 +4403,115 @@ def test_pure_python_identity_exactness() -> None:
     sub_lower = SubclassLower("AbC")
     assert type(ci._identity(sub_lower)) is str
     assert ci._identity(sub_lower) == "abc"
+
+
+class _RetargetOnAcquire:
+    """A multidict's lock that points a proxy at another target whenever
+    it is acquired, as a concurrent proxy.__init__() could."""
+
+    def __init__(self, proxy: _pure.MultiDictProxy[int], target: object) -> None:
+        self._lock = threading.RLock()
+        self._proxy = proxy
+        self._target = target
+        self.acquired = 0
+
+    def acquire(self) -> bool:
+        self._lock.acquire()
+        self.acquired += 1
+        self._proxy.__init__(self._target)  # type: ignore[misc]
+        return True
+
+    def release(self, *exc: object) -> None:
+        self._lock.release()
+
+    __enter__ = acquire
+    __exit__ = release
+
+
+def _init(d: _pure.MultiDict[int], p: _pure.MultiDictProxy[int]) -> object:
+    d.__init__(p)  # type: ignore[misc]
+    return list(d.items())
+
+
+def _update(d: _pure.MultiDict[int], p: _pure.MultiDictProxy[int]) -> object:
+    d.update(p)
+    return list(d.items())
+
+
+def _extend(d: _pure.MultiDict[int], p: _pure.MultiDictProxy[int]) -> object:
+    d.extend(p)
+    return list(d.items())
+
+
+def _merge(d: _pure.MultiDict[int], p: _pure.MultiDictProxy[int]) -> object:
+    d.merge(p)
+    return list(d.items())
+
+
+@pytest.mark.parametrize(
+    ("op", "start", "expected", "always_locked"),
+    [
+        (_init, {}, [("a", 1)], True),
+        (lambda d, p: list(type(d)(p).items()), {}, [("a", 1)], True),
+        (_update, {}, [("a", 1)], True),
+        (_extend, {}, [("a", 1)], True),
+        (_merge, {}, [("a", 1)], True),
+        (operator.eq, {"a": 1}, True, False),
+        (lambda d, p: d.keys() & p, {"a": 1, "b": 2}, {"a"}, False),
+        (lambda d, p: d.keys().isdisjoint(p), {"c": 3}, True, False),
+    ],
+    ids=["init", "ctor", "update", "extend", "merge", "eq", "keys_and", "isdisjoint"],
+)
+@pytest.mark.parametrize("ci", [False, True], ids=["cs", "ci"])
+def test_pure_python_proxy_arg_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+    op: Callable[[_pure.MultiDict[int], _pure.MultiDictProxy[int]], object],
+    start: dict[str, int],
+    expected: object,
+    always_locked: bool,
+    ci: bool,
+) -> None:
+    """A proxy argument's target is read once, before locking it, so a
+    concurrent proxy.__init__() can neither make the body read a multidict
+    whose lock it does not hold nor make it take that lock out of order."""
+    cls = _pure.CIMultiDict if ci else _pure.MultiDict
+    proxy_cls = _pure.CIMultiDictProxy if ci else _pure.MultiDictProxy
+    x = cls(a=1)
+    y = cls(c=3)
+    proxy = proxy_cls(x)
+    lock = _RetargetOnAcquire(proxy, y)
+    monkeypatch.setattr(x, "_lock", lock)
+    y_lock = _RetargetOnAcquire(proxy, y)
+    monkeypatch.setattr(y, "_lock", y_lock)
+
+    assert op(cls(start), proxy) == expected
+    assert bool(lock.acquired) is (always_locked or _pure._FREE_THREADED)
+    assert not y_lock.acquired
+
+
+@pytest.mark.parametrize(
+    "op",
+    [operator.and_, operator.or_, operator.sub, operator.xor, KeysView.isdisjoint],
+    ids=["and", "or", "sub", "xor", "isdisjoint"],
+)
+def test_keys_view_op_with_proxy_iterates_like_the_proxy(
+    any_multidict_class: type[MultiDict[int]],
+    any_multidict_proxy_class: type[MultiDictProxy[int]],
+    op: Callable[[KeysView[str], Iterable[str]], object],
+) -> None:
+    class HiddenIter(any_multidict_class):  # type: ignore[valid-type,misc]
+        def __iter__(self) -> Iterator[str]:
+            return iter(())
+
+    proxy = any_multidict_proxy_class(HiddenIter(a=1))
+    keys = any_multidict_class(a=1, b=2).keys()
+    assert list(proxy) == ["a"]
+    assert op(keys, proxy) == op(keys, ["a"])
+
+
+def test_pure_python_eq_proxy_dispatches_to_target() -> None:
+    class AlwaysEqual(_pure.MultiDict[int]):
+        def __eq__(self, other: object) -> bool:
+            return True
+
+    assert _pure.MultiDict(a=1) == _pure.MultiDictProxy(AlwaysEqual(b=2))

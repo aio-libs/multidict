@@ -1,0 +1,6 @@
+Fixed a deadlock in the pure-Python implementation on free-threaded Python
+when a thread called ``__init__()`` on a :class:`~multidict.MultiDictProxy`
+or :class:`~multidict.CIMultiDictProxy` while another thread compared the
+proxy or passed it to a constructor, ``update()``, ``extend()``,
+``merge()`` or a view's set operation, by reading the proxied multidict
+once, before locking it -- by :user:`asvetlov`.
