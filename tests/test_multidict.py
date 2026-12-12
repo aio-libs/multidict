@@ -242,16 +242,21 @@ class BaseMultiDictTest:
 
         assert list(d.items()) == [("a", "A"), ("b", "B")]
 
+    @pytest.mark.parametrize("exc", (KeyError, TypeError, AttributeError))
     def test_instantiate__from_mapping_getitem_raises(
         self,
         cls: type[MultiDict[str]],
+        exc: type[Exception],
     ) -> None:
-        class MissingKeyMapping(KeysOnlyMapping):
-            def keys(self) -> list[str]:
-                return ["a", "missing"]
+        class RaisingMapping(IterableKeysOnlyMapping):
+            def __getitem__(self, key: str) -> str:
+                raise exc(key)
 
-        with pytest.raises(KeyError, match="missing"):
-            cls(MissingKeyMapping({"a": "A"}))
+        arg = RaisingMapping({"ab": "AB", "cd": "CD"})
+        assert list(arg) == ["ab", "cd"]
+
+        with pytest.raises(exc, match="ab"):
+            cls(arg)
 
     def test_instantiate__with_kwargs(
         self,

@@ -971,13 +971,7 @@ _md_seq_prepare(mod_state* state, PyObject* seq, seq_iter_t* it)
         if (items != NULL) {
             seq = items;
         } else if (PyErr_Occurred()) {
-            if (!PyErr_ExceptionMatches(PyExc_AttributeError) &&
-                !PyErr_ExceptionMatches(PyExc_TypeError)) {
-                // propagate MemoryError / KeyboardInterrupt / etc.
-                return -1;
-            }
-            // seq is not a mapping; fall back to treating it as a sequence
-            PyErr_Clear();
+            return -1;
         }
     }
 

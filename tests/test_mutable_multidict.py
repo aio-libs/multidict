@@ -121,9 +121,11 @@ class TestMutableMultiDict:
             def __iter__(self) -> Iterator[str]:
                 return iter(self.keys())
 
+        arg = KeysOnlyMapping()
+        assert list(arg) == ["ab", "cd"]
         d = any_multidict_class()
 
-        getattr(d, method)(KeysOnlyMapping())
+        getattr(d, method)(arg)
 
         assert list(d.items()) == [("ab", "AB"), ("cd", "CD")]
 
