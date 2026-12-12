@@ -201,7 +201,9 @@ def _locked_md_pair(fn: _F) -> _F:
 
     @functools.wraps(fn)
     def wrapper(self: Any, other: Any = None, *args: Any, **kwargs: Any) -> Any:  # type: ignore[misc]
-        other = _proxy_target(other)
+        if isinstance(other, MultiDictProxy):
+            # What iterating the proxy yields, from the target read once.
+            other = other._md.keys()
         with _PairLock(self._md._lock, _other_lock(other)):
             return fn(self, other, *args, **kwargs)
 
@@ -1057,12 +1059,17 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         """Return a new view of the dictionary's values."""
         return _ValuesView(self)
 
-    @_locked_pair
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Mapping):
             return NotImplemented
         if isinstance(other, MultiDictProxy):
+            # Read once and compared with no lock held, so that `==` both
+            # locks the target and dispatches to its class's __eq__().
             return self == other._md
+        return self._eq(other)
+
+    @_locked_pair
+    def _eq(self, other: Mapping[str, object]) -> bool:
         if isinstance(other, MultiDict):
             lft = self._keys
             rht = other._keys

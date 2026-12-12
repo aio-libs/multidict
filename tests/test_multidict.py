@@ -4419,3 +4419,31 @@ def test_pure_python_proxy_arg_read_once(
     assert op(cls(start), proxy) == expected
     assert bool(lock.acquired) is (always_locked or _pure._FREE_THREADED)
     assert not y_lock.acquired
+
+
+@pytest.mark.parametrize(
+    "op",
+    [operator.and_, operator.or_, operator.sub, operator.xor, KeysView.isdisjoint],
+    ids=["and", "or", "sub", "xor", "isdisjoint"],
+)
+def test_keys_view_op_with_proxy_iterates_like_the_proxy(
+    any_multidict_class: type[MultiDict[int]],
+    any_multidict_proxy_class: type[MultiDictProxy[int]],
+    op: Callable[[KeysView[str], Iterable[str]], object],
+) -> None:
+    class HiddenIter(any_multidict_class):  # type: ignore[valid-type,misc]
+        def __iter__(self) -> Iterator[str]:
+            return iter(())
+
+    proxy = any_multidict_proxy_class(HiddenIter(a=1))
+    keys = any_multidict_class(a=1, b=2).keys()
+    assert list(proxy) == ["a"]
+    assert op(keys, proxy) == op(keys, ["a"])
+
+
+def test_pure_python_eq_proxy_dispatches_to_target() -> None:
+    class AlwaysEqual(_pure.MultiDict[int]):
+        def __eq__(self, other: object) -> bool:
+            return True
+
+    assert _pure.MultiDict(a=1) == _pure.MultiDictProxy(AlwaysEqual(b=2))
