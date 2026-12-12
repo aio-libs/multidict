@@ -34,6 +34,8 @@ typedef struct {
     PyObject* str_canonical;
     PyObject* str_lower;
     PyObject* str_name;
+    PyObject* str_items;
+    PyObject* str_keys;
 
     // Parameter names, interned so parse2() can match kwnames by identity.
     PyObject* str_key;

@@ -1,0 +1,7 @@
+Stopped raising and clearing an :exc:`AttributeError` when the C extension
+reads an iterable that is not a mapping, such as a generator of pairs, in
+the constructor, :meth:`~multidict.MultiDict.extend`,
+:meth:`~multidict.MultiDict.update` or :meth:`~multidict.MultiDict.merge`.
+Each such call became about 3,900 instructions cheaper on the GIL build and
+4,300 on the FT one, 44% of building a
+:class:`~multidict.MultiDict` from 20 pairs -- by :user:`asvetlov`.

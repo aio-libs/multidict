@@ -1,0 +1,8 @@
+Fixed the C extension reading a mapping without an ``items()`` method as a
+sequence of pairs, which split the keys of an iterable one such as
+:class:`sqlite3.Row` into characters; it read ``keys()`` and
+``__getitem__()`` instead, as :class:`dict` and the pure-Python
+implementation do. Stopped swallowing a :exc:`TypeError` or
+:exc:`AttributeError` raised by a mapping's ``items()``, ``keys()`` or
+``__getitem__()`` and reading the mapping as a sequence instead
+-- by :user:`asvetlov`.
