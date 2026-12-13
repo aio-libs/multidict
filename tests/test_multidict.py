@@ -2342,6 +2342,16 @@ def test_items_contains_length_not_truncated(
     assert HugeLen() not in md.items()  # type: ignore[operator]
 
 
+def test_items_contains_any_two_item_sequence(
+    any_multidict_class: type[MultiDict[str]],
+) -> None:
+    md = any_multidict_class([("a", "b")])
+
+    assert "ab" in md.items()  # type: ignore[operator]
+    assert "ba" not in md.items()  # type: ignore[operator]
+    assert "abc" not in md.items()  # type: ignore[operator]
+
+
 @pytest.mark.c_extension
 def test_repr_raises_when_mutated_during_iteration() -> None:
     """`repr()` of a MultiDict whose value mutates it mid-iteration raises

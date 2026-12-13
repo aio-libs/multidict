@@ -1,0 +1,4 @@
+Fixed ``in`` on the pure-Python ``items()`` view taking only a
+:class:`tuple` or a :class:`list` for a pair, so ``'ab' in
+MultiDict(a='b').items()`` was ``False``; it changed to take any sequence
+of two items, as the C extension did -- by :user:`asvetlov`.

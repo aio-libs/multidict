@@ -253,9 +253,12 @@ class _ViewBase(Generic[_V]):
 class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
     @_locked_md
     def __contains__(self, item: object) -> bool:
-        if not isinstance(item, (tuple, list)) or len(item) != 2:
+        try:
+            if len(item) != 2:  # type: ignore[arg-type]
+                return False
+        except TypeError:
             return False
-        key, value = item
+        key, value = item[0], item[1]  # type: ignore[index]
         try:
             identity = self._md._identity(key)
         except TypeError:
