@@ -763,6 +763,15 @@ class BaseMultiDictTest:
 
         assert {"key"} == {"key", "key2"} & d.keys()
 
+    def test_items_rand_answers_with_other_items(
+        self, cls: type[MultiDict[int]]
+    ) -> None:
+        d = cls([("key", 1)])
+        pair = ("key", True)
+
+        (item,) = [pair] & d.items()
+        assert item is pair
+
     def test_bitwise_and_not_implemented(self, cls: type[MultiDict[str]]) -> None:
         d = cls([("key", "value1")])
 
