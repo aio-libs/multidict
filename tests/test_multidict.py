@@ -1853,37 +1853,6 @@ def test_items_compare_with_a_mutating_equality(
     assert "key" not in md
 
 
-def test_items_contains_with_a_finalizer_deleting_the_key(
-    any_multidict_class: type[MultiDict[str]],
-) -> None:
-    """A collection started by an allocation inside the lookup drops the key.
-
-    Which allocation starts it depends on the threshold, so a range is tried;
-    on Python 3.11 one of them lands inside the hash table walk.
-    """
-    md = any_multidict_class()
-
-    class Finalizer:
-        def __init__(self) -> None:
-            self.cycle = self
-
-        def __del__(self) -> None:
-            md.popall("key", None)
-
-    saved = gc.get_threshold()
-    try:
-        for threshold in range(1, 21):
-            md["key"] = "value"
-            gc.collect()
-            Finalizer()
-            gc.set_threshold(threshold)
-            assert (("key", "value") in md.items()) in (True, False)
-    finally:
-        gc.set_threshold(*saved)
-    gc.collect()
-    assert "key" not in md
-
-
 def test_create_multidict_from_existing_multidict_new_pairs() -> None:
     """Test creating a MultiDict from an existing one does not mutate the original."""
     original = MultiDict([("h1", "header1"), ("h2", "header2"), ("h3", "header3")])
@@ -3453,6 +3422,80 @@ def test_drain_retired_defers_busy_table_thread_safety() -> None:
 # the test matrix, including one where the C extension is the active
 # default backend.
 import multidict._multidict_py as _pure  # noqa: E402
+
+
+def _pop_all_items(md: _pure.MultiDict[str]) -> None:
+    while md:
+        md.popitem()
+
+
+@pytest.mark.parametrize(
+    ("op", "expected"),
+    (
+        (lambda md, p: p in md.items(), False),
+        (lambda md, p: md.items().isdisjoint([p]), True),
+        (lambda md, p: [p] & md.items(), set()),
+        (lambda md, p: md.items() | [p], {("key", "value")}),
+        (lambda md, p: [p] - md.items(), {("key", "value")}),
+    ),
+    ids=("contains", "isdisjoint", "rand", "or", "rsub"),
+)
+@pytest.mark.parametrize(
+    "drop",
+    (lambda md: md.popall("key", None), _pop_all_items),
+    ids=("popall", "popitem"),
+)
+@pytest.mark.parametrize("cls", (_pure.MultiDict, _pure.CIMultiDict))
+def test_pure_python_items_walk_a_table_mutated_under_it(
+    cls: type[_pure.MultiDict[str]],
+    drop: Callable[[_pure.MultiDict[str]], object],
+    op: Callable[[_pure.MultiDict[str], tuple[str, str]], object],
+    expected: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A __del__() run by a garbage collection mid-walk can do what this does.
+
+    Growing the table makes a new one that shares the entries list, which
+    the drop then clears or truncates under the old table being walked.
+    """
+    md = cls([("key", "value")])
+    values = _pure._HtKeys.values
+
+    def mutated_first(keys: _pure._HtKeys[str], hash_: int, identity: str) -> list[str]:
+        for i in range(64):
+            md.add(f"pad{i}", "pad")
+        assert md._keys is not keys
+        assert md._keys.entries is keys.entries
+        drop(md)
+        return values(keys, hash_, identity)
+
+    monkeypatch.setattr(_pure._HtKeys, "values", mutated_first)
+
+    assert op(md, ("key", "value")) == expected
+    assert "key" not in md
+
+
+@pytest.mark.parametrize("cls", (_pure.MultiDict, _pure.CIMultiDict))
+def test_pure_python_items_and_with_the_table_replaced_mid_walk(
+    cls: type[_pure.MultiDict[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk goes on over the table it started on, so it reads that one's flag."""
+    md = cls([("key", "first"), ("key", "second")])
+    iter_hash = _pure._HtKeys.iter_hash
+
+    def replacing(
+        keys: _pure._HtKeys[str], hash_: int
+    ) -> Iterator[tuple[int, int, _pure._Entry[str]]]:
+        for found in iter_hash(keys, hash_):
+            md.clear()
+            md.add("key", "second")
+            yield found
+
+    monkeypatch.setattr(_pure._HtKeys, "iter_hash", replacing)
+
+    assert md.items() & {("key", "second")} == {("key", "second")}
+
 
 # Pure Python bytecode is not atomic even under the GIL (the GIL can be
 # released between any two bytecodes), so several multidict operations have

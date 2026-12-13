@@ -328,13 +328,14 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
             if item is None:
                 continue
             hash_, identity, key, value = item
+            keys = self._md._keys
             matches = []
             last = -1
-            for slot, idx, e in self._md._keys.iter_hash(hash_):
+            for slot, idx, e in keys.iter_hash(hash_):
                 if idx > last and e.identity == identity:
                     matches.append((e.key, e.value))
                     last = idx
-                    if not self._md._keys.maybe_dups:
+                    if not keys.maybe_dups:
                         break  # the key's only entry
             for e_key, e_value in matches:
                 if e_value == value:
@@ -890,8 +891,10 @@ class _HtKeys(Generic[_V]):
     def values(self, hash_: int, identity: str) -> list[_V]:
         # A list, so that comparing the values, which can run __eq__() and
         # mutate the multidict, happens after the walk.  Equal keys are first
-        # reached in insertion order; see getall().  Allocated before reading
-        # the table: an allocation can run a __del__() that mutates it.
+        # reached in insertion order; see getall().  A __del__() run by a
+        # garbage collection mid-walk can still mutate the multidict, and a
+        # table it replaced shares the entries list it then changes: an entry
+        # can turn None, or the list can lose its tail.
         res = []
         mask = self.mask
         indices = self.indices
@@ -900,17 +903,20 @@ class _HtKeys(Generic[_V]):
         perturb = hash_
         ix = indices[i]
         last = -1
-        while ix != -1:
-            if ix > last:  # also skips -2, a deleted slot
-                e = entries[ix]
-                if e.hash == hash_ and e.identity == identity:
-                    res.append(e.value)
-                    last = ix
-                    if not self.maybe_dups:
-                        break  # the key's only entry
-            perturb >>= 5
-            i = (i * 5 + perturb + 1) & mask
-            ix = indices[i]
+        try:
+            while ix != -1:
+                if ix > last:  # also skips -2, a deleted slot
+                    e = entries[ix]
+                    if e is not None and e.hash == hash_ and e.identity == identity:
+                        res.append(e.value)
+                        last = ix
+                        if not self.maybe_dups:
+                            break  # the key's only entry
+                perturb >>= 5
+                i = (i * 5 + perturb + 1) & mask
+                ix = indices[i]
+        except IndexError:
+            pass  # past the truncated tail: nothing more to find
         return res
 
     def del_idx(self, hash_: int, idx: int) -> None:
