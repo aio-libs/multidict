@@ -1,0 +1,9 @@
+Fixed the C extension comparing keys and items views equal to a
+:class:`list`, a :class:`tuple` or any other sized iterable holding the
+same elements, and ordering them against one with ``<``, ``<=``, ``>``
+and ``>=``. Comparing with anything other than a
+:class:`collections.abc.Set` was changed to return
+:data:`NotImplemented`, as in the pure-Python implementation and
+:class:`dict` views, so ``MultiDict(a=1).keys() == ['a']`` became
+``False`` and ``MultiDict(a=1).keys() <= ['a']`` started raising
+:exc:`TypeError` -- by :user:`Harp404`.
