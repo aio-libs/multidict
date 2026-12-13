@@ -4435,8 +4435,10 @@ def test_keys_view_op_with_proxy_iterates_like_the_proxy(
         def __iter__(self) -> Iterator[str]:
             return iter(())
 
-    proxy = any_multidict_proxy_class(HiddenIter(a=1))
+    target = HiddenIter(a=1)
+    proxy = any_multidict_proxy_class(target)
     keys = any_multidict_class(a=1, b=2).keys()
+    assert list(target) == []
     assert list(proxy) == ["a"]
     assert op(keys, proxy) == op(keys, ["a"])
 
@@ -4447,3 +4449,17 @@ def test_pure_python_eq_proxy_dispatches_to_target() -> None:
             return True
 
     assert _pure.MultiDict(a=1) == _pure.MultiDictProxy(AlwaysEqual(b=2))
+
+
+def test_pure_python_keys_view_op_holds_proxy_target_lock() -> None:
+    held = []
+
+    class CustomKeys(_pure.MultiDict[int]):
+        def keys(self) -> Iterator[str]:  # type: ignore[override]
+            keys = super().keys()
+            held.append(self._lock._is_owned())  # type: ignore[attr-defined]
+            yield from keys
+
+    proxy = _pure.MultiDictProxy(CustomKeys(a=1))
+    assert _pure.MultiDict(a=1, b=2).keys() & proxy == {"a"}
+    assert held == [_pure._FREE_THREADED]

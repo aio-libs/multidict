@@ -202,9 +202,14 @@ def _locked_md_pair(fn: _F) -> _F:
     @functools.wraps(fn)
     def wrapper(self: Any, other: Any = None, *args: Any, **kwargs: Any) -> Any:  # type: ignore[misc]
         if isinstance(other, MultiDictProxy):
-            # What iterating the proxy yields, from the target read once.
-            other = other._md.keys()
-        with _PairLock(self._md._lock, _other_lock(other)):
+            # What iterating the proxy yields, from the target read once;
+            # keys() may return anything, so lock the target itself.
+            md = other._md
+            other = md.keys()
+            lock: threading.RLock | None = md._lock
+        else:
+            lock = _other_lock(other)
+        with _PairLock(self._md._lock, lock):
             return fn(self, other, *args, **kwargs)
 
     return cast(_F, wrapper)
