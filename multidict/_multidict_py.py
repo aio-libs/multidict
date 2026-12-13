@@ -630,15 +630,14 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
 
     @_locked_md_pair
     def __rsub__(self, other: Iterable[_T]) -> set[_T]:
+        ret: set[_T] = set()
         try:
-            ret: set[_T] = set(other)
+            it = iter(other)
         except TypeError:
             return NotImplemented
-        for key in other:
-            if not isinstance(key, str):
-                continue
-            if key in self._md:
-                ret.discard(key)
+        for key in it:
+            if not isinstance(key, str) or key not in self._md:
+                ret.add(key)
         return ret
 
     @_locked_md_pair

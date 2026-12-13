@@ -589,7 +589,8 @@ _itemsview_unmatched(_Multidict_ViewObject* self, PyObject* other,
             return _type_error_to_notimplemented();
         }
     }
-    iter = PyObject_GetIter(other);
+    // `other` may be a one-shot iterator that PySet_New() has drained
+    iter = PyObject_GetIter(with_other ? ret : other);
     if (UNLIKELY(iter == NULL)) {
         if (!with_other) {
             return _type_error_to_notimplemented();
@@ -872,8 +873,8 @@ _keysview_has(MultiDictObject* md, PyObject* key)
     return md_contains(md, key);
 }
 
-/* `&`, or `-` if `subtract`. `view & other` and `view - other` go by the
-   view's own keys, `other & view` and `other - view` by other's. */
+/* `&`, or `view - other` if `subtract`. `view & other` and `view - other`
+   go by the view's own keys, `other & view` by other's. */
 COLD static PyObject*
 _keysview_filter(_Multidict_ViewObject* self, PyObject* other, bool reflected,
                  bool subtract)
@@ -886,11 +887,7 @@ _keysview_filter(_Multidict_ViewObject* self, PyObject* other, bool reflected,
     if (UNLIKELY(iter == NULL)) {
         return _type_error_to_notimplemented();
     }
-    if (subtract) {
-        ret = PySet_New(reflected ? other : (PyObject*)self);
-    } else {
-        ret = PySet_New(NULL);
-    }
+    ret = PySet_New(subtract ? (PyObject*)self : NULL);
     if (UNLIKELY(ret == NULL)) {
         goto fail;
     }
@@ -939,9 +936,10 @@ multidict_keysview_nb_and(PyObject* lft, PyObject* rht)
     return _view_binop(lft, rht, false, true, _keysview_and);
 }
 
-// view | other
+/* The keys of `other` the view lacks, added to the view's own if
+   `with_self`: `view | other`, or `other - view`. */
 COLD static PyObject*
-_keysview_or_lft(_Multidict_ViewObject* self, PyObject* other)
+_keysview_missing(_Multidict_ViewObject* self, PyObject* other, bool with_self)
 {
     PyObject* key = NULL;
     PyObject* ret = NULL;
@@ -950,7 +948,7 @@ _keysview_or_lft(_Multidict_ViewObject* self, PyObject* other)
     if (UNLIKELY(iter == NULL)) {
         return _type_error_to_notimplemented();
     }
-    ret = PySet_New((PyObject*)self);
+    ret = PySet_New(with_self ? (PyObject*)self : NULL);
     if (UNLIKELY(ret == NULL)) {
         goto fail;
     }
@@ -1063,7 +1061,7 @@ _keysview_or(_Multidict_ViewObject* self, PyObject* other, bool reflected)
     if (reflected) {
         return _keysview_or_rht(self, other);
     }
-    return _keysview_or_lft(self, other);
+    return _keysview_missing(self, other, true);
 }
 
 static PyObject*
@@ -1075,7 +1073,10 @@ multidict_keysview_nb_or(PyObject* lft, PyObject* rht)
 static PyObject*
 _keysview_sub(_Multidict_ViewObject* self, PyObject* other, bool reflected)
 {
-    return _keysview_filter(self, other, reflected, true);
+    if (reflected) {
+        return _keysview_missing(self, other, false);
+    }
+    return _keysview_filter(self, other, false, true);
 }
 
 static PyObject*

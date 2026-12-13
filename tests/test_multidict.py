@@ -1762,6 +1762,22 @@ def test_items_rand_reentrant_equality(
     assert needle.observed == ["first", "second"]
 
 
+def test_keys_rsub_one_shot_iterator(
+    any_multidict_class: type[MultiDict[str]],
+) -> None:
+    md = any_multidict_class([("key", "a"), ("c", "b")])
+
+    assert iter(["key", "c", "z", 1]) - md.keys() == {"z", 1}
+
+
+def test_items_ror_one_shot_iterator(
+    case_insensitive_multidict_class: type[CIMultiDict[str]],
+) -> None:
+    md = case_insensitive_multidict_class([("b", "x")])
+
+    assert iter([("B", "x")]) | md.items() == {("B", "x")}
+
+
 def test_items_or_reentrant_equality(any_multidict_class: type[MultiDict[str]]) -> None:
     md = any_multidict_class([("key", "first"), ("key", "second")])
     needle = _ReentrantEq(md, "key", "second")
