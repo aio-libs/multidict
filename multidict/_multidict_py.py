@@ -328,8 +328,8 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
             if item is None:
                 continue
             hash_, identity, key, value = item
-            keys = self._md._keys
             matches = []
+            keys = self._md._keys
             last = -1
             for slot, idx, e in keys.iter_hash(hash_):
                 if idx > last and e.identity == identity:
