@@ -890,14 +890,15 @@ class _HtKeys(Generic[_V]):
     def values(self, hash_: int, identity: str) -> list[_V]:
         # A list, so that comparing the values, which can run __eq__() and
         # mutate the multidict, happens after the walk.  Equal keys are first
-        # reached in insertion order; see getall().
+        # reached in insertion order; see getall().  Allocated before reading
+        # the table: an allocation can run a __del__() that mutates it.
+        res = []
         mask = self.mask
         indices = self.indices
         entries = self.entries
         i = hash_ & mask
         perturb = hash_
         ix = indices[i]
-        res = []
         last = -1
         while ix != -1:
             if ix > last:  # also skips -2, a deleted slot

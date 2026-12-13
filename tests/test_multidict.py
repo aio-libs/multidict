@@ -1853,6 +1853,37 @@ def test_items_compare_with_a_mutating_equality(
     assert "key" not in md
 
 
+def test_items_contains_with_a_finalizer_deleting_the_key(
+    any_multidict_class: type[MultiDict[str]],
+) -> None:
+    """A collection started by an allocation inside the lookup drops the key.
+
+    Which allocation starts it depends on the threshold, so a range is tried;
+    on Python 3.11 one of them lands inside the hash table walk.
+    """
+    md = any_multidict_class()
+
+    class Finalizer:
+        def __init__(self) -> None:
+            self.cycle = self
+
+        def __del__(self) -> None:
+            md.popall("key", None)
+
+    saved = gc.get_threshold()
+    try:
+        for threshold in range(1, 21):
+            md["key"] = "value"
+            gc.collect()
+            Finalizer()
+            gc.set_threshold(threshold)
+            assert (("key", "value") in md.items()) in (True, False)
+    finally:
+        gc.set_threshold(*saved)
+    gc.collect()
+    assert "key" not in md
+
+
 def test_create_multidict_from_existing_multidict_new_pairs() -> None:
     """Test creating a MultiDict from an existing one does not mutate the original."""
     original = MultiDict([("h1", "header1"), ("h2", "header2"), ("h3", "header3")])
