@@ -1801,6 +1801,58 @@ def test_items_isdisjoint_reentrant_equality(
     assert needle.observed == ["first", "second"]
 
 
+class _MutatingEq:
+    """Grows the multidict's table, then drops the key, on the first comparison.
+
+    A chain walk still suspended at that point resumes on an index table
+    whose entries were reindexed and removed.
+    """
+
+    def __init__(self, md: MultiDict[str], match: str | None) -> None:
+        self.md = md
+        self.match = match
+        self.observed: list[object] = []
+
+    def __eq__(self, other: object) -> bool:
+        if not self.observed:
+            for _ in range(64):
+                self.md.add("key", "pad")
+            del self.md["key"]
+        self.observed.append(other)
+        return other == self.match
+
+    def __hash__(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("op", "missed", "matched"),
+    (
+        (lambda md, n: ("key", n) in md.items(), False, True),
+        (lambda md, n: md.items().isdisjoint([("key", n)]), True, False),
+        (lambda md, n: md.items() & {("key", n)}, set(), {("key", "second")}),
+        (lambda md, n: len([("key", n)] & md.items()), 0, 1),
+        (lambda md, n: len(md.items() | {("key", n)}), 3, 2),
+        (lambda md, n: len([("key", n)] - md.items()), 1, 0),
+    ),
+    ids=("contains", "isdisjoint", "and", "rand", "or", "rsub"),
+)
+@pytest.mark.parametrize("match", (None, "second"))
+def test_items_compare_with_a_mutating_equality(
+    any_multidict_class: type[MultiDict[str]],
+    op: Callable[[MultiDict[str], _MutatingEq], object],
+    missed: object,
+    matched: object,
+    match: str | None,
+) -> None:
+    md = any_multidict_class([("key", "first"), ("key", "second")])
+    needle = _MutatingEq(md, match)
+
+    assert op(md, needle) == (missed if match is None else matched)
+    assert needle.observed == ["first", "second"]
+    assert "key" not in md
+
+
 def test_create_multidict_from_existing_multidict_new_pairs() -> None:
     """Test creating a MultiDict from an existing one does not mutate the original."""
     original = MultiDict([("h1", "header1"), ("h2", "header2"), ("h3", "header3")])
