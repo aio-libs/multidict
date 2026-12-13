@@ -1801,6 +1801,58 @@ def test_items_isdisjoint_reentrant_equality(
     assert needle.observed == ["first", "second"]
 
 
+class _MutatingEq:
+    """Grows the multidict's table, then drops the key, on the first comparison.
+
+    A chain walk still suspended at that point resumes on an index table
+    whose entries were reindexed and removed.
+    """
+
+    def __init__(self, md: MultiDict[str], match: str | None) -> None:
+        self.md = md
+        self.match = match
+        self.observed: list[object] = []
+
+    def __eq__(self, other: object) -> bool:
+        if not self.observed:
+            for _ in range(64):
+                self.md.add("key", "pad")
+            del self.md["key"]
+        self.observed.append(other)
+        return other == self.match
+
+    def __hash__(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("op", "missed", "matched"),
+    (
+        (lambda md, n: ("key", n) in md.items(), False, True),
+        (lambda md, n: md.items().isdisjoint([("key", n)]), True, False),
+        (lambda md, n: md.items() & {("key", n)}, set(), {("key", "second")}),
+        (lambda md, n: len([("key", n)] & md.items()), 0, 1),
+        (lambda md, n: len(md.items() | {("key", n)}), 3, 2),
+        (lambda md, n: len([("key", n)] - md.items()), 1, 0),
+    ),
+    ids=("contains", "isdisjoint", "and", "rand", "or", "rsub"),
+)
+@pytest.mark.parametrize("match", (None, "second"))
+def test_items_compare_with_a_mutating_equality(
+    any_multidict_class: type[MultiDict[str]],
+    op: Callable[[MultiDict[str], _MutatingEq], object],
+    missed: object,
+    matched: object,
+    match: str | None,
+) -> None:
+    md = any_multidict_class([("key", "first"), ("key", "second")])
+    needle = _MutatingEq(md, match)
+
+    assert op(md, needle) == (missed if match is None else matched)
+    assert needle.observed == ["first", "second"]
+    assert "key" not in md
+
+
 def test_create_multidict_from_existing_multidict_new_pairs() -> None:
     """Test creating a MultiDict from an existing one does not mutate the original."""
     original = MultiDict([("h1", "header1"), ("h2", "header2"), ("h3", "header3")])
@@ -3370,6 +3422,80 @@ def test_drain_retired_defers_busy_table_thread_safety() -> None:
 # the test matrix, including one where the C extension is the active
 # default backend.
 import multidict._multidict_py as _pure  # noqa: E402
+
+
+def _pop_all_items(md: _pure.MultiDict[str]) -> None:
+    while md:
+        md.popitem()
+
+
+@pytest.mark.parametrize(
+    ("op", "expected"),
+    (
+        (lambda md, p: p in md.items(), False),
+        (lambda md, p: md.items().isdisjoint([p]), True),
+        (lambda md, p: [p] & md.items(), set()),
+        (lambda md, p: md.items() | [p], {("key", "value")}),
+        (lambda md, p: [p] - md.items(), {("key", "value")}),
+    ),
+    ids=("contains", "isdisjoint", "rand", "or", "rsub"),
+)
+@pytest.mark.parametrize(
+    "drop",
+    (lambda md: md.popall("key", None), _pop_all_items),
+    ids=("popall", "popitem"),
+)
+@pytest.mark.parametrize("cls", (_pure.MultiDict, _pure.CIMultiDict))
+def test_pure_python_items_walk_a_table_mutated_under_it(
+    cls: type[_pure.MultiDict[str]],
+    drop: Callable[[_pure.MultiDict[str]], object],
+    op: Callable[[_pure.MultiDict[str], tuple[str, str]], object],
+    expected: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A __del__() run by a garbage collection mid-walk can do what this does.
+
+    Growing the table makes a new one that shares the entries list, which
+    the drop then clears or truncates under the old table being walked.
+    """
+    md = cls([("key", "value")])
+    values = _pure._HtKeys.values
+
+    def mutated_first(keys: _pure._HtKeys[str], hash_: int, identity: str) -> list[str]:
+        for i in range(64):
+            md.add(f"pad{i}", "pad")
+        assert md._keys is not keys
+        assert md._keys.entries is keys.entries
+        drop(md)
+        return values(keys, hash_, identity)
+
+    monkeypatch.setattr(_pure._HtKeys, "values", mutated_first)
+
+    assert op(md, ("key", "value")) == expected
+    assert "key" not in md
+
+
+@pytest.mark.parametrize("cls", (_pure.MultiDict, _pure.CIMultiDict))
+def test_pure_python_items_and_with_the_table_replaced_mid_walk(
+    cls: type[_pure.MultiDict[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk goes on over the table it started on, so it reads that one's flag."""
+    md = cls([("key", "first"), ("key", "second")])
+    iter_hash = _pure._HtKeys.iter_hash
+
+    def replacing(
+        keys: _pure._HtKeys[str], hash_: int
+    ) -> Iterator[tuple[int, int, _pure._Entry[str]]]:
+        for found in iter_hash(keys, hash_):
+            md.clear()
+            md.add("key", "second")
+            yield found
+
+    monkeypatch.setattr(_pure._HtKeys, "iter_hash", replacing)
+
+    assert md.items() & {("key", "second")} == {("key", "second")}
+
 
 # Pure Python bytecode is not atomic even under the GIL (the GIL can be
 # released between any two bytecodes), so several multidict operations have
