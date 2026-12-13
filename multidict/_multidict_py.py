@@ -261,7 +261,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
         except TypeError:
             return False
         for e_value in self._md._keys.values(hash(identity) & MAXSIZE, identity):
-            if value == e_value:
+            if e_value is value or e_value == value:
                 return True
         return False
 
@@ -338,7 +338,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                     if not keys.maybe_dups:
                         break  # the key's only entry
             for e_key, e_value in matches:
-                if e_value == value:
+                if e_value is value or e_value == value:
                     ret.add((e_key, e_value))
         return ret
 
@@ -355,7 +355,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                 continue
             hash_, identity, key, value = item
             for e_value in self._md._keys.values(hash_, identity):
-                if e_value == value:
+                if e_value is value or e_value == value:
                     ret.add(arg)
                     break
         return ret
@@ -374,7 +374,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                 continue
             hash_, identity, key, value = item
             for e_value in self._md._keys.values(hash_, identity):
-                if e_value == value:  # pragma: no branch
+                if e_value is value or e_value == value:  # pragma: no branch
                     break
             else:
                 ret.add(arg)
@@ -423,7 +423,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
 
             hash_, identity, key, value = item
             for e_value in self._md._keys.values(hash_, identity):
-                if e_value == value:  # pragma: no branch
+                if e_value is value or e_value == value:  # pragma: no branch
                     break
             else:
                 ret.add(arg)
@@ -450,7 +450,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
 
             hash_, identity, key, value = item
             for e_value in self._md._keys.values(hash_, identity):
-                if e_value == value:  # pragma: no branch
+                if e_value is value or e_value == value:  # pragma: no branch
                     return False
         return True
 
@@ -459,7 +459,7 @@ class _ValuesView(_ViewBase[_V], ValuesView[_V]):
     @_locked_md
     def __contains__(self, value: object) -> bool:
         for e in self._md._keys.iter_entries():
-            if e.value == value:
+            if e.value is value or e.value == value:
                 return True
         return False
 
@@ -1113,14 +1113,16 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
             if self._used != other._used:
                 return False
             for e1, e2 in zip(lft.iter_entries(), rht.iter_entries()):
-                if e1.identity != e2.identity or e1.value != e2.value:
+                if e1.identity != e2.identity or (
+                    e1.value is not e2.value and e1.value != e2.value
+                ):
                     return False
             return True
         if self._used != len(other):
             return False
         for k, v in self.items():
             nv = other.get(k, sentinel)
-            if v != nv:
+            if v is not nv and v != nv:
                 return False
         return True
 

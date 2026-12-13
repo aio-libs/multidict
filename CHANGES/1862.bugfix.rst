@@ -1,0 +1,9 @@
+Fixed the pure-Python implementation finding no match for a value that
+was the very object stored but compared unequal to itself, such as
+``float('nan')``, in ``items()`` and ``values()`` membership, ``items()``
+set operations and ``==``. It started treating the same object as equal,
+as the C extension and :class:`dict` did. Both implementations also
+changed to call ``__eq__()`` of the stored value first in ``items()``
+membership and set operations, as :class:`dict` views did, where the C
+extension and the pure-Python ``in`` had called it on the caller's value
+-- by :user:`asvetlov`.

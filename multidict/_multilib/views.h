@@ -409,7 +409,7 @@ _itemsview_has(MultiDictObject* md, PyObject* identity, PyObject* value)
     Py_ssize_t n = PyList_GET_SIZE(matches);
     for (Py_ssize_t i = 0; i < n && ret == 0; i++) {
         ret = PyObject_RichCompareBool(
-            value, PyList_GET_ITEM(matches, i), Py_EQ);
+            PyList_GET_ITEM(matches, i), value, Py_EQ);
     }
     Py_DECREF(matches);
     return ret;
@@ -457,7 +457,7 @@ _itemsview_and(_Multidict_ViewObject* self, PyObject* other, bool reflected)
             PyObject* match = PyList_GET_ITEM(matches, i);  // borrowed
             PyObject* key2 = reflected ? key : PyTuple_GET_ITEM(match, 0);
             PyObject* value2 = reflected ? match : PyTuple_GET_ITEM(match, 1);
-            tmp = PyObject_RichCompareBool(value, value2, Py_EQ);
+            tmp = PyObject_RichCompareBool(value2, value, Py_EQ);
             if (UNLIKELY(tmp < 0)) {
                 goto fail;
             }

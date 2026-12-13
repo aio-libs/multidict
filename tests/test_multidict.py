@@ -1817,6 +1817,53 @@ def test_items_isdisjoint_reentrant_equality(
     assert needle.observed == ["first", "second"]
 
 
+def test_items_identical_value(any_multidict_class: type[MultiDict[float]]) -> None:
+    nan = float("nan")
+    md = any_multidict_class([("key", nan)])
+    pair = ("key", nan)
+
+    assert pair in md.items()
+    assert not md.items().isdisjoint([pair])
+    assert md.items() & [pair] == {pair}
+    assert [pair] & md.items() == {pair}
+    assert md.items() | [pair] == {pair}
+    assert [pair] - md.items() == set()
+    assert nan in md.values()
+    assert md == any_multidict_class([("key", nan)])
+    assert md == {"key": nan}
+
+
+class _EqualToAll:
+    def __eq__(self, other: object) -> bool:
+        return True
+
+    __hash__ = object.__hash__
+
+
+class _EqualToNone:
+    def __eq__(self, other: object) -> bool:
+        return False
+
+    __hash__ = object.__hash__
+
+
+def test_items_compare_stored_value_first(
+    any_multidict_class: type[MultiDict[object]],
+) -> None:
+    stored = ("key", _EqualToNone())
+    probe = ("key", _EqualToAll())
+    md = any_multidict_class([stored])
+    assert probe[1] == stored[1]
+    assert stored[1] != probe[1]
+
+    assert probe not in md.items()
+    assert md.items().isdisjoint([probe])
+    assert md.items() & [probe] == set()
+    assert [probe] & md.items() == set()
+    assert md.items() | [probe] == {stored, probe}
+    assert [probe] - md.items() == {probe}
+
+
 class _MutatingEq:
     """Grows the multidict's table, then drops the key, on the first comparison.
 
