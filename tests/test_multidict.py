@@ -1891,6 +1891,69 @@ def test_items_set_ops_with_one_lookup_for_two_pairs(
     assert md.items() ^ [("k", 1)] == set()
     assert [("K", 1), ("k", 1)] - md.items() == set()
     assert [("K", 1), ("k", 1)] | md.items() == both
+    assert [("k", 1)] ^ md.items() == set()
+    assert md.items() ^ md.items() == set()
+
+
+class _NoHashStr(str):
+    __hash__ = None  # type: ignore[assignment]
+
+
+def test_items_set_ops_with_an_unhashable_key(
+    case_insensitive_multidict_class: type[CIMultiDict[int]],
+) -> None:
+    md = case_insensitive_multidict_class([(_NoHashStr("a"), 1)])
+
+    assert md.items() | [] == {("a", 1)}
+    assert md.items() - [] == {("a", 1)}
+    assert [] | md.items() == {("a", 1)}
+
+
+class _GrowingHash:
+    """Adds a pair to the multidict the first time it is hashed."""
+
+    def __init__(self, md: MultiDict[object]) -> None:
+        self.md = md
+
+    def __hash__(self) -> int:
+        self.md.add("grown", "value")
+        return 1
+
+
+@pytest.mark.parametrize("reflected", (False, True), ids=("or", "ror"))
+def test_items_set_ops_with_a_hash_that_mutates(
+    any_multidict_class: type[MultiDict[object]], reflected: bool
+) -> None:
+    md = any_multidict_class()
+    md.add("key", _GrowingHash(md))
+    operands: list[object] = [md.items(), []]
+
+    with pytest.raises(RuntimeError):
+        operator.or_(*(operands[::-1] if reflected else operands))
+
+
+class _NonTransitiveEq:
+    """`a == b` and `c == b`, but no other pair is equal."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __eq__(self, other: object) -> bool:
+        assert isinstance(other, _NonTransitiveEq)
+        return (self.name, other.name) in {("a", "b"), ("c", "b")}
+
+    def __hash__(self) -> int:
+        return 1
+
+
+def test_items_union_keeps_the_left_operand_order(
+    case_insensitive_multidict_class: type[CIMultiDict[_NonTransitiveEq]],
+) -> None:
+    left = [(k, _NonTransitiveEq(v)) for k, v in (("K", "a"), ("k", "b"), ("k", "c"))]
+    assert len(set(left)) == 3
+
+    assert len(left | case_insensitive_multidict_class().items()) == 3
+    assert len(case_insensitive_multidict_class(left).items() | []) == 3
 
 
 class _MutatingEq:

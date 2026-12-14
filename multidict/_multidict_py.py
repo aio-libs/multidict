@@ -362,25 +362,25 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
         ret: set[tuple[str, _V] | _T] = set()
         index: dict[tuple[str, object], Any] = {}
         extra: dict[tuple[str, object], list[Any]] = {}  # more under one lookup
+        matched: set[tuple[str, object]] = set()  # `^` takes the right as a set
         unmatched: list[Any] = []
 
-        def add(lookup: tuple[str, object], item: object) -> None:
+        def add(lookup: tuple[str, object], item: Any) -> None:
             if index.setdefault(lookup, item) is not item:
                 extra.setdefault(lookup, []).append(item)
+            if not pop:
+                ret.add(item)  # nothing leaves the index of `|`
 
         def found(lookup: tuple[str, object]) -> bool:
             if not pop:
                 return lookup in index
             if index.pop(lookup, sentinel) is sentinel:
-                return False
+                return lookup in matched
             if extra:
                 extra.pop(lookup, None)
+            if add_unmatched:
+                matched.add(lookup)
             return True
-
-        def rest() -> None:
-            ret.update(index.values())
-            for items in extra.values():
-                ret.update(items)
 
         if reflected:
             for arg in it:
@@ -390,14 +390,12 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                 else:
                     add((item[1], item[3]), arg)
         else:
-            for e in self._md._keys.iter_entries():
-                add((e.identity, e.value), (e.key, e.value))
-        if not pop:
-            rest()  # nothing leaves the index of `|`: its items go first
+            for e in self._entries():
+                add((e.identity, e.value), (self._md._key(e.key), e.value))
         if reflected:
-            for e in self._md._keys.iter_entries():
+            for e in self._entries():
                 if not found((e.identity, e.value)) and add_unmatched:
-                    unmatched.append((e.key, e.value))
+                    unmatched.append((self._md._key(e.key), e.value))
         else:
             for arg in it:
                 item = self._parse_item(arg)
@@ -405,9 +403,19 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                     if add_unmatched:
                         unmatched.append(arg)
         if pop:
-            rest()
+            ret.update(index.values())
+            for items in extra.values():
+                ret.update(items)
         ret.update(unmatched)
         return ret
+
+    def _entries(self) -> "Iterator[_Entry[_V]]":
+        md = self._md
+        version = md._version
+        for e in md._keys.iter_entries():
+            yield e
+            if md._version != version:
+                raise RuntimeError("Dictionary changed during iteration")
 
     @_locked_md_pair
     def __or__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:

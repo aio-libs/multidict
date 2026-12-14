@@ -503,6 +503,7 @@ typedef struct _itemsview_setop {
     PyObject* index;  // (identity, value) -> the left operand's item
     PyObject* extra;  // the same, for further items under one lookup
     PyObject* ret;
+    PyObject* matched;    // for `^`, which takes the right operand as a set
     PyObject* unmatched;  // for `^`: what joins ret after the index's rest
     bool pop;             // a found item leaves the index: `-` and `^`
     bool add_unmatched;   // an item not found joins ret: `|` and `^`
@@ -542,6 +543,9 @@ _itemsview_index_add(itemsview_setop_t* st, PyObject* identity,
     }
     Py_XDECREF(first);
     Py_DECREF(lookup);
+    if (tmp >= 0 && !st->pop) {
+        tmp = PySet_Add(st->ret, item);  // nothing leaves the index of `|`
+    }
     return tmp < 0 ? -1 : 0;
 }
 
@@ -570,6 +574,13 @@ _itemsview_lookup(itemsview_setop_t* st, PyObject* identity, PyObject* key,
         if (found > 0 && st->extra != NULL &&
             UNLIKELY(PyDict_Pop(st->extra, lookup, NULL) < 0)) {
             found = -1;
+        }
+        if (st->unmatched != NULL) {
+            if (found > 0) {
+                found = PySet_Add(st->matched, lookup) < 0 ? -1 : 1;
+            } else if (found == 0) {
+                found = PySet_Contains(st->matched, lookup);
+            }
         }
     } else {
         found = PyDict_Contains(st->index, lookup);
@@ -683,14 +694,16 @@ _itemsview_setop(_Multidict_ViewObject* self, PyObject* other, bool reflected,
     if (UNLIKELY(iter == NULL)) {
         return _type_error_to_notimplemented();
     }
+    bool xor = pop && add_unmatched;
     itemsview_setop_t st = {PyDict_New(),
                             NULL,
                             PySet_New(NULL),
-                            pop && add_unmatched ? PyList_New(0) : NULL,
+                            xor? PySet_New(NULL) : NULL,
+                            xor? PyList_New(0) : NULL,
                             pop,
                             add_unmatched};
     if (UNLIKELY(st.index == NULL || st.ret == NULL) ||
-        UNLIKELY(pop && add_unmatched && st.unmatched == NULL)) {
+        UNLIKELY(xor&&(st.matched == NULL || st.unmatched == NULL))) {
         goto fail;
     }
     if (reflected) {
@@ -700,10 +713,6 @@ _itemsview_setop(_Multidict_ViewObject* self, PyObject* other, bool reflected,
     } else if (UNLIKELY(
                    md_walk_all(self->md, true, _itemsview_index_visit, &st) <
                    0)) {
-        goto fail;
-    }
-    // nothing leaves the index of `|`: its items go first
-    if (!pop && UNLIKELY(_itemsview_setop_rest(&st) < 0)) {
         goto fail;
     }
     if (reflected) {
@@ -729,12 +738,14 @@ _itemsview_setop(_Multidict_ViewObject* self, PyObject* other, bool reflected,
     Py_DECREF(iter);
     Py_DECREF(st.index);
     Py_XDECREF(st.extra);
+    Py_XDECREF(st.matched);
     Py_XDECREF(st.unmatched);
     return st.ret;
 fail:
     Py_DECREF(iter);
     Py_XDECREF(st.index);
     Py_XDECREF(st.extra);
+    Py_XDECREF(st.matched);
     Py_XDECREF(st.unmatched);
     Py_XDECREF(st.ret);
     return NULL;
