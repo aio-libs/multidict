@@ -823,6 +823,19 @@ multidict_itemsview_xor(PyObject* lft, PyObject* rht)
     return _view_binop(lft, rht, true, true, _itemsview_xor);
 }
 
+/* obj[i], read as Python's subscript reads it. */
+static PyObject*
+_itemsview_item_at(PyObject* obj, long i)
+{
+    PyObject* index = PyLong_FromLong(i);
+    if (UNLIKELY(index == NULL)) {
+        return NULL;
+    }
+    PyObject* ret = PyObject_GetItem(obj, index);
+    Py_DECREF(index);
+    return ret;
+}
+
 COLD static int
 _multidict_itemsview_contains_impl(_Multidict_ViewObject* self, PyObject* obj)
 {
@@ -840,6 +853,9 @@ _multidict_itemsview_contains_impl(_Multidict_ViewObject* self, PyObject* obj)
         case UNPACK_ERROR:
             return -1;
         case UNPACK_OTHER:
+            if (PyDict_Check(obj)) {
+                return 0;  // a dict is no pair, as for dict views
+            }
             len = PyObject_Length(obj);
             if (UNLIKELY(len < 0)) {
                 if (!PyErr_ExceptionMatches(PyExc_TypeError)) {
@@ -852,11 +868,11 @@ _multidict_itemsview_contains_impl(_Multidict_ViewObject* self, PyObject* obj)
             if (len != 2) {
                 return 0;
             }
-            key = PySequence_GetItem(obj, 0);
+            key = _itemsview_item_at(obj, 0);
             if (UNLIKELY(key == NULL)) {
                 return -1;
             }
-            value = PySequence_GetItem(obj, 1);
+            value = _itemsview_item_at(obj, 1);
             if (UNLIKELY(value == NULL)) {
                 Py_DECREF(key);  // key is owned here; do not leak it
                 return -1;
