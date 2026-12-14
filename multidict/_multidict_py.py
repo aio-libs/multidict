@@ -253,6 +253,8 @@ class _ViewBase(Generic[_V]):
 class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
     @_locked_md
     def __contains__(self, item: object) -> bool:
+        if isinstance(item, dict):
+            return False  # a dict is no pair, as for dict views
         try:
             if len(item) != 2:  # type: ignore[arg-type]
                 return False

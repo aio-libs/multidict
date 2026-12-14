@@ -1,4 +1,7 @@
 Fixed ``in`` on the pure-Python ``items()`` view taking only a
 :class:`tuple` or a :class:`list` for a pair, so ``'ab' in
-MultiDict(a='b').items()`` was ``False``; it changed to take any sequence
-of two items, as the C extension did -- by :user:`asvetlov`.
+MultiDict(a='b').items()`` was ``False``; it changed to take any object
+of two items, as the C extension did. A :class:`dict` stopped counting as
+a pair in either implementation, where the C extension had raised
+:exc:`TypeError`, and the C extension changed to read other objects'
+items by subscript, as the pure-Python one did -- by :user:`asvetlov`.

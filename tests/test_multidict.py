@@ -12,7 +12,7 @@ import weakref
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, KeysView, Mapping, Set
 from concurrent.futures import ThreadPoolExecutor
-from types import ModuleType, SimpleNamespace
+from types import MappingProxyType, ModuleType, SimpleNamespace
 from typing import Any, TypeVar, cast
 from unittest.mock import ANY, Mock
 
@@ -2350,6 +2350,23 @@ def test_items_contains_any_two_item_sequence(
     assert "ab" in md.items()  # type: ignore[operator]
     assert "ba" not in md.items()  # type: ignore[operator]
     assert "abc" not in md.items()  # type: ignore[operator]
+
+
+class _DictSubclass(dict[int, str]):
+    pass
+
+
+def test_items_contains_reads_other_objects_by_subscript(
+    any_multidict_class: type[MultiDict[str]],
+) -> None:
+    md = any_multidict_class([("a", "b")])
+    pair = {0: "a", 1: "b"}
+
+    assert pair not in md.items()  # type: ignore[operator]
+    assert _DictSubclass(pair) not in md.items()  # type: ignore[operator]
+    assert MappingProxyType(pair) in md.items()  # type: ignore[operator]
+    with pytest.raises(TypeError, match="not subscriptable"):
+        {"a", "b"} in md.items()  # type: ignore[operator]
 
 
 @pytest.mark.c_extension
