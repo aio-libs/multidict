@@ -1,4 +1,0 @@
-Fixed an intermittent PyPy failure of the test that a reinitialized
-proxy keeps its old target alive: PyPy hashed the key again after
-:meth:`~multidict.MultiDictProxy.to_dict` had returned, when the old
-target could already be collected -- by :user:`asvetlov`.
