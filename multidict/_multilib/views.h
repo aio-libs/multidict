@@ -524,7 +524,7 @@ _itemsview_index_add(itemsview_setop_t* st, PyObject* identity,
     PyObject* first;
     int tmp = PyDict_SetDefaultRef(st->index, lookup, item, &first);
     Py_DECREF(lookup);
-    if (tmp > 0 && first != item) {
+    if (tmp > 0 && first != item && st->pop) {
         if (st->extra == NULL) {
             st->extra = PyDict_New();
         }
@@ -564,6 +564,23 @@ _itemsview_add_unmatched(itemsview_setop_t* st, PyObject* item)
     return PySet_Add(st->ret, item);
 }
 
+/* PyDict_Pop() of pythoncapi_compat clears a KeyError raised by __eq__(). */
+static int
+_itemsview_pop(PyObject* dict, PyObject* key, PyObject** result)
+{
+#if PY_VERSION_HEX >= 0x030d0000
+    return PyDict_Pop(dict, key, result);
+#else
+    PyObject* value = _PyDict_Pop(dict, key, dict);  // never its own value
+    *result = value == dict ? NULL : value;
+    if (value == dict) {
+        Py_DECREF(value);
+        return 0;
+    }
+    return value == NULL ? -1 : 1;
+#endif
+}
+
 /* Looks one item of the right operand up; `item` NULL builds the pair from
    `key` and `value` if it has to join the result. */
 static int
@@ -577,7 +594,7 @@ _itemsview_lookup(itemsview_setop_t* st, PyObject* identity, PyObject* key,
     int found;
     if (st->pop) {
         PyObject* first;
-        found = PyDict_Pop(st->index, lookup, &first);
+        found = _itemsview_pop(st->index, lookup, &first);
         if (found > 0 && st->extra != NULL) {
             PyObject* addr = PyLong_FromVoidPtr(first);
             if (UNLIKELY(addr == NULL) ||

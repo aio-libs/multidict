@@ -1973,6 +1973,30 @@ def test_items_sub_drops_every_pair_under_a_matched_lookup(
     assert md.items() - [("k", p)] == set()
 
 
+class _KeyErrorEq:
+    def __eq__(self, other: object) -> bool:
+        raise KeyError("from __eq__")
+
+    def __hash__(self) -> int:
+        return 1
+
+
+@pytest.mark.parametrize("reflected", (False, True), ids=("view", "other"))
+@pytest.mark.parametrize(
+    "op", (operator.or_, operator.sub, operator.xor), ids=("or", "sub", "xor")
+)
+def test_items_set_ops_raise_a_key_error_from_eq(
+    any_multidict_class: type[MultiDict[_KeyErrorEq]],
+    op: Callable[[object, object], object],
+    reflected: bool,
+) -> None:
+    view = any_multidict_class([("k", _KeyErrorEq())]).items()
+    other = [("k", _KeyErrorEq())]
+
+    with pytest.raises(KeyError, match="from __eq__"):
+        op(other, view) if reflected else op(view, other)
+
+
 class _NoHashStr(str):
     __hash__ = None  # type: ignore[assignment]
 

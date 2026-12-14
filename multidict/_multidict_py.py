@@ -364,13 +364,14 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
         extra: dict[int, list[Any]] = {}  # id(first item) -> more under its lookup
         matched: set[tuple[str, object]] = set()  # `^` takes the right as a set
         unmatched: list[Any] = []
+        add_unmatched_item = unmatched.append if pop else ret.add
 
         def add(lookup: tuple[str, object], item: Any) -> None:
             first = index.setdefault(lookup, item)
-            if first is not item:
-                extra.setdefault(id(first), []).append(item)
             if not pop:
                 ret.add(item)  # nothing leaves the index of `|`
+            elif first is not item:
+                extra.setdefault(id(first), []).append(item)
 
         def found(lookup: tuple[str, object]) -> bool:
             if not pop:
@@ -397,13 +398,13 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
         if reflected:
             for e in self._entries():
                 if not found((e.identity, e.value)) and add_unmatched:
-                    unmatched.append((self._md._key(e.key), e.value))
+                    add_unmatched_item((self._md._key(e.key), e.value))
         else:
             for arg in it:
                 item = self._parse_item(arg)
                 if item is None or not found((item[1], item[3])):
                     if add_unmatched:
-                        unmatched.append(arg)
+                        add_unmatched_item(arg)
         if pop:
             ret.update(index.values())
             for items in extra.values():
