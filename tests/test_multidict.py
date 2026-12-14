@@ -1845,6 +1845,219 @@ def test_items_isdisjoint_reentrant_equality(
     assert needle.observed == ["first", "second"]
 
 
+def test_items_identical_value(any_multidict_class: type[MultiDict[float]]) -> None:
+    nan = float("nan")
+    md = any_multidict_class([("key", nan)])
+    pair = ("key", nan)
+
+    assert pair in md.items()
+    assert not md.items().isdisjoint([pair])
+    assert md.items() & [pair] == {pair}
+    assert [pair] & md.items() == {pair}
+    assert md.items() | [pair] == {pair}
+    assert [pair] - md.items() == set()
+    assert nan in md.values()
+    assert md == any_multidict_class([("key", nan)])
+    assert md == {"key": nan}
+
+
+class _Recorded:
+    """Equal to everything or to nothing; logs whose __eq__() ran."""
+
+    def __init__(self, log: list[str], name: str, same_hash: bool) -> None:
+        self.log = log
+        self.name = name
+        self.same_hash = same_hash
+
+    def __eq__(self, other: object) -> bool:
+        self.log.append(self.name)
+        return self.name == "probe"
+
+    def __hash__(self) -> int:
+        return 1 if self.same_hash else id(self)
+
+
+_ITEMS_OPS: dict[str, Callable[[Any, list[tuple[str, _Recorded]]], object]] = {
+    "contains": lambda view, other: other[0] in view,
+    "isdisjoint": lambda view, other: view.isdisjoint(other),
+    "and": lambda view, other: view & other,
+    "rand": lambda view, other: other & view,
+    "or": lambda view, other: view | other,
+    "ror": lambda view, other: other | view,
+    "sub": lambda view, other: view - other,
+    "rsub": lambda view, other: other - view,
+    "xor": lambda view, other: view ^ other,
+    "rxor": lambda view, other: other ^ view,
+}
+
+
+# CPython's dict.items() answers, with whose __eq__() ran first; PyPy's
+# dict views answer some of these differently.
+@pytest.mark.parametrize(
+    ("op", "same_hash", "first", "expected"),
+    (
+        ("contains", True, "stored", False),
+        ("isdisjoint", True, "stored", True),
+        ("and", True, "stored", []),
+        ("rand", True, "stored", []),
+        ("or", True, "stored", ["probe", "stored"]),
+        ("ror", True, "probe", ["probe"]),
+        ("sub", True, "stored", ["stored"]),
+        ("rsub", True, "probe", []),
+        ("xor", True, "stored", ["probe", "stored"]),
+        ("rxor", True, "probe", []),
+        ("contains", False, "stored", False),
+        ("isdisjoint", False, "stored", True),
+        ("and", False, "stored", []),
+        ("rand", False, "stored", []),
+        ("or", False, None, ["probe", "stored"]),
+        ("ror", False, None, ["probe", "stored"]),
+        ("sub", False, None, ["stored"]),
+        ("rsub", False, None, ["probe"]),
+        ("xor", False, None, ["probe", "stored"]),
+        ("rxor", False, None, ["probe", "stored"]),
+    ),
+)
+def test_items_compare_like_dict(
+    any_multidict_class: type[MultiDict[_Recorded]],
+    op: str,
+    same_hash: bool,
+    first: str | None,
+    expected: object,
+) -> None:
+    log: list[str] = []
+    stored = _Recorded(log, "stored", same_hash)
+    probe = _Recorded(log, "probe", same_hash)
+    ret = _ITEMS_OPS[op](any_multidict_class(key=stored).items(), [("key", probe)])
+    if isinstance(ret, set):
+        ret = sorted(value.name for _, value in ret)
+
+    assert ret == expected
+    assert log[:1] == ([first] if first else [])
+
+
+def test_items_set_ops_with_one_lookup_for_two_pairs(
+    case_insensitive_multidict_class: type[CIMultiDict[int]],
+) -> None:
+    md = case_insensitive_multidict_class([("K", 1), ("k", 1)])
+    both = {("K", 1), ("k", 1)}
+
+    assert md.items() - [] == both
+    assert md.items() - [("k", 1)] == set()
+    assert md.items() ^ [("k", 1)] == set()
+    assert [("K", 1), ("k", 1)] - md.items() == set()
+    assert [("K", 1), ("k", 1)] | md.items() == both
+    assert [("k", 1)] ^ md.items() == set()
+    assert md.items() ^ md.items() == set()
+
+
+class _UnequalToB:
+    """Equal to anything but `b`'s comparisons, all with one hash."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __eq__(self, other: object) -> bool:
+        return self.name != "b"
+
+    def __hash__(self) -> int:
+        return 1
+
+
+def test_items_sub_drops_every_pair_under_a_matched_lookup(
+    any_multidict_class: type[MultiDict[_UnequalToB]],
+) -> None:
+    a, b, p = _UnequalToB("a"), _UnequalToB("b"), _UnequalToB("p")
+    md = any_multidict_class([("k", a), ("k", b)])
+
+    assert md.items() - [("k", p)] == set()
+
+
+class _KeyErrorEq:
+    def __eq__(self, other: object) -> bool:
+        raise KeyError("from __eq__")
+
+    def __hash__(self) -> int:
+        return 1
+
+
+@pytest.mark.parametrize("reflected", (False, True), ids=("view", "other"))
+@pytest.mark.parametrize(
+    "op", (operator.or_, operator.sub, operator.xor), ids=("or", "sub", "xor")
+)
+def test_items_set_ops_raise_a_key_error_from_eq(
+    any_multidict_class: type[MultiDict[_KeyErrorEq]],
+    op: Callable[[object, object], object],
+    reflected: bool,
+) -> None:
+    view = any_multidict_class([("k", _KeyErrorEq())]).items()
+    other = [("k", _KeyErrorEq())]
+
+    with pytest.raises(KeyError, match="from __eq__"):
+        op(other, view) if reflected else op(view, other)
+
+
+class _NoHashStr(str):
+    __hash__ = None  # type: ignore[assignment]
+
+
+def test_items_set_ops_with_an_unhashable_key(
+    case_insensitive_multidict_class: type[CIMultiDict[int]],
+) -> None:
+    md = case_insensitive_multidict_class([(_NoHashStr("a"), 1)])
+
+    assert md.items() | [] == {("a", 1)}
+    assert md.items() - [] == {("a", 1)}
+    assert [] | md.items() == {("a", 1)}
+
+
+class _GrowingHash:
+    """Adds a pair to the multidict the first time it is hashed."""
+
+    def __init__(self, md: MultiDict[object]) -> None:
+        self.md = md
+
+    def __hash__(self) -> int:
+        self.md.add("grown", "value")
+        return 1
+
+
+@pytest.mark.parametrize("reflected", (False, True), ids=("or", "ror"))
+def test_items_set_ops_with_a_hash_that_mutates(
+    any_multidict_class: type[MultiDict[object]], reflected: bool
+) -> None:
+    md = any_multidict_class()
+    md.add("key", _GrowingHash(md))
+    operands: list[object] = [md.items(), []]
+
+    with pytest.raises(RuntimeError):
+        operator.or_(*(operands[::-1] if reflected else operands))
+
+
+class _NonTransitiveEq:
+    """`a == b` and `c == b`, but no other pair is equal."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __eq__(self, other: object) -> bool:
+        assert isinstance(other, _NonTransitiveEq)
+        return (self.name, other.name) in {("a", "b"), ("c", "b")}
+
+    def __hash__(self) -> int:
+        return 1
+
+
+def test_items_union_keeps_the_left_operand_order(
+    case_insensitive_multidict_class: type[CIMultiDict[_NonTransitiveEq]],
+) -> None:
+    left = [(k, _NonTransitiveEq(v)) for k, v in (("K", "a"), ("k", "b"), ("k", "c"))]
+    assert len(set(left)) == 3
+
+    assert len(left | case_insensitive_multidict_class().items()) == 3
+    assert len(case_insensitive_multidict_class(left).items() | []) == 3
+
+
 class _MutatingEq:
     """Grows the multidict's table, then drops the key, on the first comparison.
 
@@ -1876,10 +2089,8 @@ class _MutatingEq:
         (lambda md, n: md.items().isdisjoint([("key", n)]), True, False),
         (lambda md, n: md.items() & {("key", n)}, set(), {("key", "second")}),
         (lambda md, n: len([("key", n)] & md.items()), 0, 1),
-        (lambda md, n: len(md.items() | {("key", n)}), 3, 2),
-        (lambda md, n: len([("key", n)] - md.items()), 1, 0),
     ),
-    ids=("contains", "isdisjoint", "and", "rand", "or", "rsub"),
+    ids=("contains", "isdisjoint", "and", "rand"),
 )
 @pytest.mark.parametrize("match", (None, "second"))
 def test_items_compare_with_a_mutating_equality(
@@ -3479,10 +3690,8 @@ def _pop_all_items(md: _pure.MultiDict[str]) -> None:
         (lambda md, p: p in md.items(), False),
         (lambda md, p: md.items().isdisjoint([p]), True),
         (lambda md, p: [p] & md.items(), set()),
-        (lambda md, p: md.items() | [p], {("key", "value")}),
-        (lambda md, p: [p] - md.items(), {("key", "value")}),
     ),
-    ids=("contains", "isdisjoint", "rand", "or", "rsub"),
+    ids=("contains", "isdisjoint", "rand"),
 )
 @pytest.mark.parametrize(
     "drop",
