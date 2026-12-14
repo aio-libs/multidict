@@ -1,0 +1,5 @@
+Fixed ``other - md.keys()`` ignoring the multidict when ``other`` was an
+iterator, returning all of ``other``'s keys, and ``other | md.items()``
+of the C extension adding the multidict's pairs that ``other`` already
+held when ``other`` was an iterator. Both read ``other`` twice and changed
+to read it once -- by :user:`asvetlov`.
