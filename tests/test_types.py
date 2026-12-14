@@ -167,9 +167,12 @@ def test_proxy_reinitialized_by_key_hash_keeps_old_target_alive(
     proxy = multidict_module.MultiDictProxy(target)
     del target
 
-    assert proxy.to_dict() == {"a": [1]}
-    # PyPy can hash the key more than once while storing it.
-    assert set(alive) == {True}
+    result = proxy.to_dict()
+    # PyPy can hash the key more than once while storing it, and again in
+    # the comparison below, when the old target may already be collected.
+    assert alive
+    assert all(alive)
+    assert result == {"a": [1]}
     gc.collect()
     assert ref() is None
 
