@@ -3714,9 +3714,9 @@ def _pop_all_items(md: _pure.MultiDict[str]) -> None:
 @pytest.mark.parametrize(
     ("op", "expected"),
     (
-        (lambda md, p: p in md.items(), False),
-        (lambda md, p: md.items().isdisjoint([p]), True),
-        (lambda md, p: [p] & md.items(), set()),
+        (lambda md, p: p in md.items(), True),
+        (lambda md, p: md.items().isdisjoint([p]), False),
+        (lambda md, p: [p] & md.items(), {("key", "value")}),
     ),
     ids=("contains", "isdisjoint", "rand"),
 )
@@ -3735,8 +3735,8 @@ def test_pure_python_items_walk_a_table_mutated_under_it(
 ) -> None:
     """A __del__() run by a garbage collection mid-walk can do what this does.
 
-    Growing the table makes a new one that shares the entries list, which
-    the drop then clears or truncates under the old table being walked.
+    Growing the table makes a new one, and the drop then clears or truncates
+    its entries; the walk answers from the old table, which stays as it was.
     """
     md = cls([("key", "value")])
     values = _pure._HtKeys.values
@@ -3745,7 +3745,6 @@ def test_pure_python_items_walk_a_table_mutated_under_it(
         for i in range(64):
             md.add(f"pad{i}", "pad")
         assert md._keys is not keys
-        assert md._keys.entries is keys.entries
         drop(md)
         return values(keys, hash_, identity)
 

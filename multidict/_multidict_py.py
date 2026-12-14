@@ -911,46 +911,44 @@ class _HtKeys(Generic[_V]):
         entries = self.entries
         i = hash_ & mask
         perturb = hash_
-        ix = indices[i]
-        while ix != -1:
+        while True:
+            # No eval breaker between reading a slot and its entry, so a
+            # finalizer the walk lets run cannot delete the entry in between.
+            ix = indices[i]
+            if ix == -1:
+                return
             if ix != -2:
                 e = entries[ix]
                 if e.hash == hash_:
                     yield i, ix, e
             perturb >>= 5
             i = (i * 5 + perturb + 1) & mask
-            ix = indices[i]
 
     def values(self, hash_: int, identity: str) -> list[_V]:
         # A list, so that comparing the values, which can run __eq__() and
         # mutate the multidict, happens after the walk.  Equal keys are first
-        # reached in insertion order; see getall().  A __del__() run by a
-        # garbage collection mid-walk can still mutate the multidict, and a
-        # table it replaced shares the entries list it then changes: an entry
-        # can turn None, or the list can lose its tail.
-        res = []
+        # reached in insertion order; see getall().  As in iter_hash(), no
+        # eval breaker between reading a slot and its entry.
+        res: list[_V] = []
         mask = self.mask
         indices = self.indices
         entries = self.entries
         i = hash_ & mask
         perturb = hash_
-        ix = indices[i]
         last = -1
-        try:
-            while ix != -1:
-                if ix > last:  # also skips -2, a deleted slot
-                    e = entries[ix]
-                    if e is not None and e.hash == hash_ and e.identity == identity:
-                        res.append(e.value)
-                        last = ix
-                        if not self.maybe_dups:
-                            break  # the key's only entry
-                perturb >>= 5
-                i = (i * 5 + perturb + 1) & mask
-                ix = indices[i]
-        except IndexError:
-            pass  # past the truncated tail: nothing more to find
-        return res
+        while True:
+            ix = indices[i]
+            if ix == -1:
+                return res
+            if ix > last:  # also skips -2, a deleted slot
+                e = entries[ix]
+                if e is not None and e.hash == hash_ and e.identity == identity:
+                    res.append(e.value)
+                    last = ix
+                    if not self.maybe_dups:
+                        return res  # the key's only entry
+            perturb >>= 5
+            i = (i * 5 + perturb + 1) & mask
 
     def del_idx(self, hash_: int, idx: int) -> None:
         mask = self.mask
@@ -1319,18 +1317,25 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         # See __delitem__()
         removed: list[object] = []
 
-        for slot, idx, e in self._keys.iter_hash(hash_):
+        for keys, slot, idx, e in self._walk(hash_):
             if e.identity == identity:  # pragma: no branch
                 if not found:
-                    removed.append((e.key, e.value))
+                    old = (e.key, e.value)
+                    if (  # see _del_at()
+                        keys is not self._keys
+                        or keys.indices[slot] != idx
+                        or keys.entries[idx] is not e
+                    ):
+                        continue
                     e.key = key
                     e.value = value
                     e.hash = hash_ | HASH_MARK
                     found = True
+                    removed.append(old)
                     self._incr_version()
                 elif not (e.hash & HASH_MARK):  # pragma: no branch
-                    self._del_at(slot, idx)
-                    removed.append(e)
+                    if self._del_at(keys, slot, idx, e):
+                        removed.append(e)
                 if not self._keys.maybe_dups:
                     break  # the key's only entry
 
@@ -1346,11 +1351,10 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         # Holds the removed pairs until every match is gone: their
         # finalizers must not run, and add a match, mid-scan.
         removed = []
-        for slot, idx, e in self._keys.iter_hash(hash_):
-            if e.identity == identity:  # pragma: no branch
-                self._del_at(slot, idx)
+        for keys, slot, idx, e in self._walk(hash_):
+            if e.identity == identity and self._del_at(keys, slot, idx, e):
                 removed.append(e)
-                if not self._keys.maybe_dups:
+                if not keys.maybe_dups:
                     break  # the key's only entry
         if not removed:
             raise KeyError(key)
@@ -1392,16 +1396,18 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         """
         identity = self._identity(key)
         hash_ = hash(identity) & MAXSIZE
-        for slot, idx, e in self._keys.iter_hash(hash_):
-            if e.identity == identity:  # pragma: no branch
-                value = e.value
-                self._del_at(slot, idx)
-                self._incr_version()
-                return value
-        if default is sentinel:
-            raise KeyError(key)
+        for keys, slot, idx, e in self._walk(hash_):
+            if e.identity == identity and self._del_at(keys, slot, idx, e):
+                break
         else:
+            if default is sentinel:
+                raise KeyError(key)
             return default
+        # Not held past `e`: the finalizer of the popped key, run on return,
+        # can replace the table, whose entries then go at once, as in C.
+        del keys
+        self._incr_version()
+        return e.value
 
     # Type checking will inherit signature for pop() if we don't confuse it here.
     if not TYPE_CHECKING:
@@ -1424,12 +1430,11 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         hash_ = hash(identity) & MAXSIZE
         # See __delitem__()
         removed = []
-        for slot, idx, e in self._keys.iter_hash(hash_):
-            if e.identity == identity:  # pragma: no branch
+        for keys, slot, idx, e in self._walk(hash_):
+            if e.identity == identity and self._del_at(keys, slot, idx, e):
                 removed.append(e)
-                self._del_at(slot, idx)
                 self._incr_version()
-                if not self._keys.maybe_dups:
+                if not keys.maybe_dups:
                     break  # the key's only entry
 
         if not removed:
@@ -1588,18 +1593,23 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         return extra
 
     def _resize(self, log2_newsize: int) -> None:
-        oldkeys = self._keys
-        newentries = self._used
-
-        if len(oldkeys.entries) == newentries:
-            entries = oldkeys.entries
-        else:
-            entries = [e for e in oldkeys.entries if e is not None]
-        newkeys: _HtKeys[_V] = _HtKeys.new(log2_newsize, entries)
-        newkeys.maybe_dups = oldkeys.maybe_dups
-        newkeys.usable -= newentries
-        newkeys.build_indices()
-        self._keys = newkeys
+        # Always a new list: a walk still on the old table must not see
+        # later writes to the new one.  A finalizer run while the new table
+        # is built can change the old one, so build again until none did.
+        while True:
+            oldkeys = self._keys
+            version = self._version
+            entries: list[_Entry[_V] | None] = [
+                e for e in oldkeys.entries if e is not None
+            ]
+            log2_size = max(log2_newsize, estimate_log2_keysize(len(entries) + 1))
+            newkeys: _HtKeys[_V] = _HtKeys.new(log2_size, entries)
+            newkeys.maybe_dups = oldkeys.maybe_dups
+            newkeys.usable -= len(entries)
+            newkeys.build_indices()
+            if self._keys is oldkeys and self._version == version:
+                self._keys = newkeys
+                return
 
     def _add_with_hash(self, entry: _Entry[_V], absent: bool = False) -> None:
         if self._keys.usable <= 0:
@@ -1612,10 +1622,43 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         self._used += 1
         keys.usable -= 1
 
-    def _del_at(self, slot: int, idx: int) -> None:
-        self._keys.entries[idx] = None
-        self._keys.indices[slot] = -2
+    def _walk(self, hash_: int) -> Iterator[tuple[_HtKeys[_V], int, int, _Entry[_V]]]:
+        # iter_hash() for a walk that writes, which restarts on the new table
+        # when a finalizer run mid-walk resized the one it walked.
+        while True:
+            keys = self._keys
+            mask = keys.mask
+            indices = keys.indices
+            entries = keys.entries
+            i = hash_ & mask
+            perturb = hash_
+            while True:
+                ix = indices[i]
+                if ix == -1:
+                    return
+                if ix != -2:
+                    e = entries[ix]
+                    if e.hash == hash_:
+                        yield keys, i, ix, e
+                        if keys is not self._keys:
+                            break
+                perturb >>= 5
+                i = (i * 5 + perturb + 1) & mask
+
+    def _del_at(self, keys: _HtKeys[_V], slot: int, idx: int, e: _Entry[_V]) -> bool:
+        # Only if a finalizer run since _walk() found `e` left it in place.
+        # No eval breaker between this check and the write, so none can run
+        # in between; the same holds for the check in __setitem__().
+        if (
+            keys is not self._keys
+            or keys.indices[slot] != idx
+            or keys.entries[idx] is not e
+        ):
+            return False
+        keys.entries[idx] = None
+        keys.indices[slot] = -2
         self._used -= 1
+        return True
 
 
 class CIMultiDict(_CIMixin, MultiDict[_V]):
