@@ -1393,12 +1393,16 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         hash_ = hash(identity) & MAXSIZE
         for keys, slot, idx, e in self._walk(hash_):
             if e.identity == identity and self._del_at(keys, slot, idx, e):
-                self._incr_version()
-                return e.value
-        if default is sentinel:
-            raise KeyError(key)
+                break
         else:
+            if default is sentinel:
+                raise KeyError(key)
             return default
+        # Not held past `e`: the finalizer of the popped key, run on return,
+        # can replace the table, whose entries then go at once, as in C.
+        del keys
+        self._incr_version()
+        return e.value
 
     # Type checking will inherit signature for pop() if we don't confuse it here.
     if not TYPE_CHECKING:
