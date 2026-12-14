@@ -306,16 +306,6 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
         except TypeError:
             return None
 
-    def _tmp_set(self, it: Iterable[_T]) -> set[tuple[str, _V]]:
-        tmp = set()
-        for arg in it:
-            item = self._parse_item(arg)
-            if item is None:
-                continue
-            else:
-                tmp.add((item[1], item[3]))
-        return tmp
-
     @_locked_md_pair
     def __and__(self, other: Iterable[Any]) -> set[tuple[str, _V]]:  # type: ignore[misc]
         ret = set()
@@ -360,86 +350,114 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
                     break
         return ret
 
+    def _setop(
+        self, it: Iterable[_T], reflected: bool, pop: bool, add_unmatched: bool
+    ) -> set[tuple[str, _V] | _T]:
+        # `|`, `-` and `^` compare as dict views do: the left operand's items
+        # go into an index, so their __eq__() runs first, and the right
+        # operand's are looked up in it, by hash.  A found item leaves the
+        # index for `-` and `^`; one not found joins the result for `|` and
+        # `^`, after the left operand's items, as a set built from them gets
+        # them.  An item of other that is not a pair matches nothing.
+        ret: set[tuple[str, _V] | _T] = set()
+        index: dict[tuple[str, object], Any] = {}
+        extra: dict[tuple[str, object], list[Any]] = {}  # more under one lookup
+        unmatched: list[Any] = []
+
+        def add(lookup: tuple[str, object], item: object) -> None:
+            if index.setdefault(lookup, item) is not item:
+                extra.setdefault(lookup, []).append(item)
+
+        def found(lookup: tuple[str, object]) -> bool:
+            if not pop:
+                return lookup in index
+            if index.pop(lookup, sentinel) is sentinel:
+                return False
+            if extra:
+                extra.pop(lookup, None)
+            return True
+
+        def rest() -> None:
+            ret.update(index.values())
+            for items in extra.values():
+                ret.update(items)
+
+        if reflected:
+            for arg in it:
+                item = self._parse_item(arg)
+                if item is None:
+                    ret.add(arg)
+                else:
+                    add((item[1], item[3]), arg)
+        else:
+            for e in self._md._keys.iter_entries():
+                add((e.identity, e.value), (e.key, e.value))
+        if not pop:
+            rest()  # nothing leaves the index of `|`: its items go first
+        if reflected:
+            for e in self._md._keys.iter_entries():
+                if not found((e.identity, e.value)) and add_unmatched:
+                    unmatched.append((e.key, e.value))
+        else:
+            for arg in it:
+                item = self._parse_item(arg)
+                if item is None or not found((item[1], item[3])):
+                    if add_unmatched:
+                        unmatched.append(arg)
+        if pop:
+            rest()
+        ret.update(unmatched)
+        return ret
+
     @_locked_md_pair
     def __or__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
-        ret: set[tuple[str, _V] | _T] = set(self)
         try:
             it = iter(other)
         except TypeError:
             return NotImplemented
-        for arg in it:
-            item: tuple[int, str, str, _V] | None = self._parse_item(arg)
-            if item is None:
-                ret.add(arg)
-                continue
-            hash_, identity, key, value = item
-            for e_value in self._md._keys.values(hash_, identity):
-                if e_value is value or e_value == value:  # pragma: no branch
-                    break
-            else:
-                ret.add(arg)
-        return ret
+        return self._setop(it, False, False, True)
 
     @_locked_md_pair
     def __ror__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
         try:
-            ret: set[tuple[str, _V] | _T] = set(other)
+            it = iter(other)
         except TypeError:
             return NotImplemented
-        tmp = self._tmp_set(ret)
-
-        for e in self._md._keys.iter_entries():
-            if (e.identity, e.value) not in tmp:
-                ret.add((e.key, e.value))
-        return ret
+        return self._setop(it, True, False, True)
 
     @_locked_md_pair
     def __sub__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
-        ret: set[tuple[str, _V] | _T] = set()
         try:
             it = iter(other)
         except TypeError:
             return NotImplemented
-        tmp = self._tmp_set(it)
-
-        for e in self._md._keys.iter_entries():
-            if (e.identity, e.value) not in tmp:
-                ret.add((e.key, e.value))
-
-        return ret
+        return self._setop(it, False, True, False)
 
     @_locked_md_pair
     def __rsub__(self, other: Iterable[_T]) -> set[_T]:
-        ret: set[_T] = set()
         try:
             it = iter(other)
         except TypeError:
             return NotImplemented
-        for arg in it:
-            item = self._parse_item(arg)
-            if item is None:
-                ret.add(arg)
-                continue
-
-            hash_, identity, key, value = item
-            for e_value in self._md._keys.values(hash_, identity):
-                if e_value is value or e_value == value:  # pragma: no branch
-                    break
-            else:
-                ret.add(arg)
-        return ret
+        # only other's items survive
+        return cast(set[_T], self._setop(it, True, True, False))
 
     @_locked_md_pair
     def __xor__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
+        # as dict views do, other's items are deduplicated first
         try:
             rgt = set(other)
         except TypeError:
             return NotImplemented
-        ret: set[tuple[str, _V] | _T] = self - rgt
-        ret |= rgt - self
-        return ret
+        return self._setop(rgt, False, True, True)
 
-    __rxor__ = __xor__
+    @_locked_md_pair
+    def __rxor__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
+        try:
+            rgt = set(other)
+        except TypeError:
+            return NotImplemented
+        return self._setop(rgt, True, True, True)
 
     @_locked_md_pair
     def isdisjoint(self, other: Iterable[tuple[str, _V]]) -> bool:

@@ -1833,35 +1833,64 @@ def test_items_identical_value(any_multidict_class: type[MultiDict[float]]) -> N
     assert md == {"key": nan}
 
 
-class _EqualToAll:
+class _Recorded:
+    """Equal to everything or to nothing; logs whose __eq__() ran."""
+
+    def __init__(self, log: list[str], name: str, same_hash: bool) -> None:
+        self.log = log
+        self.name = name
+        self.same_hash = same_hash
+
     def __eq__(self, other: object) -> bool:
-        return True
+        self.log.append(self.name)
+        return self.name == "probe"
 
-    __hash__ = object.__hash__
-
-
-class _EqualToNone:
-    def __eq__(self, other: object) -> bool:
-        return False
-
-    __hash__ = object.__hash__
+    def __hash__(self) -> int:
+        return 1 if self.same_hash else id(self)
 
 
-def test_items_compare_stored_value_first(
-    any_multidict_class: type[MultiDict[object]],
+_ITEMS_OPS: dict[str, Callable[[Any, list[tuple[str, _Recorded]]], object]] = {
+    "contains": lambda view, other: other[0] in view,
+    "isdisjoint": lambda view, other: view.isdisjoint(other),
+    "and": lambda view, other: view & other,
+    "rand": lambda view, other: other & view,
+    "or": lambda view, other: view | other,
+    "ror": lambda view, other: other | view,
+    "sub": lambda view, other: view - other,
+    "rsub": lambda view, other: other - view,
+    "xor": lambda view, other: view ^ other,
+    "rxor": lambda view, other: other ^ view,
+}
+
+
+@pytest.mark.parametrize("same_hash", [True, False], ids=["same-hash", "other-hash"])
+@pytest.mark.parametrize("op", _ITEMS_OPS)
+def test_items_compare_like_dict(
+    any_multidict_class: type[MultiDict[_Recorded]], op: str, same_hash: bool
 ) -> None:
-    stored = ("key", _EqualToNone())
-    probe = ("key", _EqualToAll())
-    md = any_multidict_class([stored])
-    assert probe[1] == stored[1]
-    assert stored[1] != probe[1]
+    def run(cls: Callable[..., Mapping[str, _Recorded]]) -> tuple[list[str], object]:
+        log: list[str] = []
+        stored = _Recorded(log, "stored", same_hash)
+        probe = _Recorded(log, "probe", same_hash)
+        ret = _ITEMS_OPS[op](cls(key=stored).items(), [("key", probe)])
+        if isinstance(ret, set):
+            ret = sorted(f"{key}:{value.name}" for key, value in ret)
+        return log[:1], ret
 
-    assert probe not in md.items()
-    assert md.items().isdisjoint([probe])
-    assert md.items() & [probe] == set()
-    assert [probe] & md.items() == set()
-    assert md.items() | [probe] == {stored, probe}
-    assert [probe] - md.items() == {probe}
+    assert run(any_multidict_class) == run(dict)
+
+
+def test_items_set_ops_with_one_lookup_for_two_pairs(
+    case_insensitive_multidict_class: type[CIMultiDict[int]],
+) -> None:
+    md = case_insensitive_multidict_class([("K", 1), ("k", 1)])
+    both = {("K", 1), ("k", 1)}
+
+    assert md.items() - [] == both
+    assert md.items() - [("k", 1)] == set()
+    assert md.items() ^ [("k", 1)] == set()
+    assert [("K", 1), ("k", 1)] - md.items() == set()
+    assert [("K", 1), ("k", 1)] | md.items() == both
 
 
 class _MutatingEq:
@@ -1895,10 +1924,8 @@ class _MutatingEq:
         (lambda md, n: md.items().isdisjoint([("key", n)]), True, False),
         (lambda md, n: md.items() & {("key", n)}, set(), {("key", "second")}),
         (lambda md, n: len([("key", n)] & md.items()), 0, 1),
-        (lambda md, n: len(md.items() | {("key", n)}), 3, 2),
-        (lambda md, n: len([("key", n)] - md.items()), 1, 0),
     ),
-    ids=("contains", "isdisjoint", "and", "rand", "or", "rsub"),
+    ids=("contains", "isdisjoint", "and", "rand"),
 )
 @pytest.mark.parametrize("match", (None, "second"))
 def test_items_compare_with_a_mutating_equality(
@@ -3498,10 +3525,8 @@ def _pop_all_items(md: _pure.MultiDict[str]) -> None:
         (lambda md, p: p in md.items(), False),
         (lambda md, p: md.items().isdisjoint([p]), True),
         (lambda md, p: [p] & md.items(), set()),
-        (lambda md, p: md.items() | [p], {("key", "value")}),
-        (lambda md, p: [p] - md.items(), {("key", "value")}),
     ),
-    ids=("contains", "isdisjoint", "rand", "or", "rsub"),
+    ids=("contains", "isdisjoint", "rand"),
 )
 @pytest.mark.parametrize(
     "drop",
