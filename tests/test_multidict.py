@@ -772,6 +772,25 @@ class BaseMultiDictTest:
         (item,) = [pair] & d.items()
         assert item is pair
 
+    def test_items_rand_stops_at_the_first_equal_value(
+        self, cls: type[MultiDict[int]]
+    ) -> None:
+        calls = 0
+
+        class CountingEq(int):
+            __hash__ = int.__hash__
+
+            def __eq__(self, other: object) -> bool:
+                nonlocal calls
+                calls += 1
+                return int(self) == other
+
+        d = cls([("key", 1), ("key", 1)])
+        pair = ("key", CountingEq(1))
+
+        assert [pair] & d.items() == {pair}
+        assert calls == 1
+
     def test_bitwise_and_not_implemented(self, cls: type[MultiDict[str]]) -> None:
         d = cls([("key", "value1")])
 
