@@ -415,13 +415,12 @@ _itemsview_has(MultiDictObject* md, PyObject* identity, PyObject* value)
     return ret;
 }
 
-/* `view & other` answers with the view's keys, `other & view` with
-   other's. */
+/* `view & other` answers with the view's pairs, `other & view` with
+   other's items, as dict views do. */
 COLD static PyObject*
 _itemsview_and(_Multidict_ViewObject* self, PyObject* other, bool reflected)
 {
     PyObject* identity = NULL;
-    PyObject* key = NULL;
     PyObject* value = NULL;
     PyObject* arg = NULL;
     PyObject* ret = NULL;
@@ -438,7 +437,7 @@ _itemsview_and(_Multidict_ViewObject* self, PyObject* other, bool reflected)
     }
     while ((st = PyIter_NextItem(iter, &arg)) > 0) {
         int tmp = _multidict_itemsview_parse_item(
-            self, arg, &identity, &key, &value);
+            self, arg, &identity, NULL, &value);
         if (UNLIKELY(tmp < 0)) {
             goto fail;
         } else if (tmp == 0) {
@@ -455,22 +454,28 @@ _itemsview_and(_Multidict_ViewObject* self, PyObject* other, bool reflected)
         Py_ssize_t n = PyList_GET_SIZE(matches);
         for (Py_ssize_t i = 0; i < n; i++) {
             PyObject* match = PyList_GET_ITEM(matches, i);  // borrowed
-            PyObject* key2 = reflected ? key : PyTuple_GET_ITEM(match, 0);
             PyObject* value2 = reflected ? match : PyTuple_GET_ITEM(match, 1);
             tmp = PyObject_RichCompareBool(value2, value, Py_EQ);
             if (UNLIKELY(tmp < 0)) {
                 goto fail;
             }
-            if (tmp > 0) {
-                if (UNLIKELY(_set_add(ret, key2, value2) < 0)) {
+            if (tmp == 0) {
+                continue;
+            }
+            if (reflected) {
+                if (UNLIKELY(PySet_Add(ret, arg) < 0)) {
                     goto fail;
                 }
+                break;
+            }
+            PyObject* key2 = PyTuple_GET_ITEM(match, 0);
+            if (UNLIKELY(_set_add(ret, key2, value2) < 0)) {
+                goto fail;
             }
         }
         Py_CLEAR(matches);
         Py_DECREF(arg);
         Py_CLEAR(identity);
-        Py_CLEAR(key);
         Py_CLEAR(value);
     }
     if (UNLIKELY(st < 0)) {
@@ -482,7 +487,6 @@ fail:
     Py_CLEAR(matches);
     Py_CLEAR(arg);
     Py_CLEAR(identity);
-    Py_CLEAR(key);
     Py_CLEAR(value);
     Py_CLEAR(iter);
     Py_CLEAR(ret);

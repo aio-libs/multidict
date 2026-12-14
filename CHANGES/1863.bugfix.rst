@@ -1,0 +1,5 @@
+Fixed ``other & md.items()`` in the C extension answering with the
+multidict's value in place of the item ``other`` held, so
+``[('k', True)] & MultiDict(k=1).items()`` gave ``{('k', 1)}``; it
+changed to return ``other``'s items, as the pure-Python implementation
+and :class:`dict` views did -- by :user:`asvetlov`.
