@@ -501,7 +501,7 @@ multidict_itemsview_nb_and(PyObject* lft, PyObject* rht)
    the right operand's, as a set built from the left operand does. */
 typedef struct _itemsview_setop {
     PyObject* index;  // (identity, value) -> the left operand's item
-    PyObject* extra;  // the same, for further items under one lookup
+    PyObject* extra;  // the first item's address -> more under its lookup
     PyObject* ret;
     PyObject* matched;    // for `^`, which takes the right operand as a set
     PyObject* unmatched;  // for `^`: what joins ret after the index's rest
@@ -519,20 +519,22 @@ _itemsview_index_add(itemsview_setop_t* st, PyObject* identity,
     }
     PyObject* first;
     int tmp = PyDict_SetDefaultRef(st->index, lookup, item, &first);
+    Py_DECREF(lookup);
     if (tmp > 0 && first != item) {
         if (st->extra == NULL) {
             st->extra = PyDict_New();
         }
+        PyObject* addr = PyLong_FromVoidPtr(first);
         PyObject* items = NULL;
-        if (UNLIKELY(st->extra == NULL) ||
-            UNLIKELY(PyDict_SetDefaultRef(st->extra, lookup, Py_None, &items) <
+        if (UNLIKELY(st->extra == NULL || addr == NULL) ||
+            UNLIKELY(PyDict_SetDefaultRef(st->extra, addr, Py_None, &items) <
                      0)) {
             tmp = -1;
         } else if (items == Py_None) {
             Py_DECREF(items);
             items = PyList_New(0);
             if (UNLIKELY(items == NULL) ||
-                UNLIKELY(PyDict_SetItem(st->extra, lookup, items) < 0)) {
+                UNLIKELY(PyDict_SetItem(st->extra, addr, items) < 0)) {
                 tmp = -1;
             }
         }
@@ -540,9 +542,9 @@ _itemsview_index_add(itemsview_setop_t* st, PyObject* identity,
             tmp = PyList_Append(items, item);
         }
         Py_XDECREF(items);
+        Py_XDECREF(addr);
     }
     Py_XDECREF(first);
-    Py_DECREF(lookup);
     if (tmp >= 0 && !st->pop) {
         tmp = PySet_Add(st->ret, item);  // nothing leaves the index of `|`
     }
@@ -570,11 +572,17 @@ _itemsview_lookup(itemsview_setop_t* st, PyObject* identity, PyObject* key,
     }
     int found;
     if (st->pop) {
-        found = PyDict_Pop(st->index, lookup, NULL);
-        if (found > 0 && st->extra != NULL &&
-            UNLIKELY(PyDict_Pop(st->extra, lookup, NULL) < 0)) {
-            found = -1;
+        PyObject* first;
+        found = PyDict_Pop(st->index, lookup, &first);
+        if (found > 0 && st->extra != NULL) {
+            PyObject* addr = PyLong_FromVoidPtr(first);
+            if (UNLIKELY(addr == NULL) ||
+                UNLIKELY(PyDict_Pop(st->extra, addr, NULL) < 0)) {
+                found = -1;
+            }
+            Py_XDECREF(addr);
         }
+        Py_XDECREF(first);
         if (st->unmatched != NULL) {
             if (found > 0) {
                 found = PySet_Add(st->matched, lookup) < 0 ? -1 : 1;

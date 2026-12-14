@@ -1863,21 +1863,49 @@ _ITEMS_OPS: dict[str, Callable[[Any, list[tuple[str, _Recorded]]], object]] = {
 }
 
 
-@pytest.mark.parametrize("same_hash", [True, False], ids=["same-hash", "other-hash"])
-@pytest.mark.parametrize("op", _ITEMS_OPS)
+# CPython's dict.items() answers, with whose __eq__() ran first; PyPy's
+# dict views answer some of these differently.
+@pytest.mark.parametrize(
+    ("op", "same_hash", "first", "expected"),
+    (
+        ("contains", True, "stored", False),
+        ("isdisjoint", True, "stored", True),
+        ("and", True, "stored", []),
+        ("rand", True, "stored", []),
+        ("or", True, "stored", ["probe", "stored"]),
+        ("ror", True, "probe", ["probe"]),
+        ("sub", True, "stored", ["stored"]),
+        ("rsub", True, "probe", []),
+        ("xor", True, "stored", ["probe", "stored"]),
+        ("rxor", True, "probe", []),
+        ("contains", False, "stored", False),
+        ("isdisjoint", False, "stored", True),
+        ("and", False, "stored", []),
+        ("rand", False, "stored", []),
+        ("or", False, None, ["probe", "stored"]),
+        ("ror", False, None, ["probe", "stored"]),
+        ("sub", False, None, ["stored"]),
+        ("rsub", False, None, ["probe"]),
+        ("xor", False, None, ["probe", "stored"]),
+        ("rxor", False, None, ["probe", "stored"]),
+    ),
+)
 def test_items_compare_like_dict(
-    any_multidict_class: type[MultiDict[_Recorded]], op: str, same_hash: bool
+    any_multidict_class: type[MultiDict[_Recorded]],
+    op: str,
+    same_hash: bool,
+    first: str | None,
+    expected: object,
 ) -> None:
-    def run(cls: Callable[..., Mapping[str, _Recorded]]) -> tuple[list[str], object]:
-        log: list[str] = []
-        stored = _Recorded(log, "stored", same_hash)
-        probe = _Recorded(log, "probe", same_hash)
-        ret = _ITEMS_OPS[op](cls(key=stored).items(), [("key", probe)])
-        if isinstance(ret, set):
-            ret = sorted(f"{key}:{value.name}" for key, value in ret)
-        return log[:1], ret
+    log: list[str] = []
+    stored = _Recorded(log, "stored", same_hash)
+    probe = _Recorded(log, "probe", same_hash)
+    ret = _ITEMS_OPS[op](any_multidict_class(key=stored).items(), [("key", probe)])
+    if isinstance(ret, set):
+        ret = sorted(value.name for _, value in ret)
 
-    assert run(any_multidict_class) == run(dict)
+    assert ret == expected
+    assert log[:1] == ([first] if first else [])
 
 
 def test_items_set_ops_with_one_lookup_for_two_pairs(
@@ -1893,6 +1921,28 @@ def test_items_set_ops_with_one_lookup_for_two_pairs(
     assert [("K", 1), ("k", 1)] | md.items() == both
     assert [("k", 1)] ^ md.items() == set()
     assert md.items() ^ md.items() == set()
+
+
+class _UnequalToB:
+    """Equal to anything but `b`'s comparisons, all with one hash."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __eq__(self, other: object) -> bool:
+        return self.name != "b"
+
+    def __hash__(self) -> int:
+        return 1
+
+
+def test_items_sub_drops_every_pair_under_a_matched_lookup(
+    any_multidict_class: type[MultiDict[_UnequalToB]],
+) -> None:
+    a, b, p = _UnequalToB("a"), _UnequalToB("b"), _UnequalToB("p")
+    md = any_multidict_class([("k", a), ("k", b)])
+
+    assert md.items() - [("k", p)] == set()
 
 
 class _NoHashStr(str):

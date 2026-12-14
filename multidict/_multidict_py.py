@@ -361,23 +361,25 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
         # them.  An item of other that is not a pair matches nothing.
         ret: set[tuple[str, _V] | _T] = set()
         index: dict[tuple[str, object], Any] = {}
-        extra: dict[tuple[str, object], list[Any]] = {}  # more under one lookup
+        extra: dict[int, list[Any]] = {}  # id(first item) -> more under its lookup
         matched: set[tuple[str, object]] = set()  # `^` takes the right as a set
         unmatched: list[Any] = []
 
         def add(lookup: tuple[str, object], item: Any) -> None:
-            if index.setdefault(lookup, item) is not item:
-                extra.setdefault(lookup, []).append(item)
+            first = index.setdefault(lookup, item)
+            if first is not item:
+                extra.setdefault(id(first), []).append(item)
             if not pop:
                 ret.add(item)  # nothing leaves the index of `|`
 
         def found(lookup: tuple[str, object]) -> bool:
             if not pop:
                 return lookup in index
-            if index.pop(lookup, sentinel) is sentinel:
+            first = index.pop(lookup, sentinel)
+            if first is sentinel:
                 return lookup in matched
             if extra:
-                extra.pop(lookup, None)
+                extra.pop(id(first), None)
             if add_unmatched:
                 matched.add(lookup)
             return True
