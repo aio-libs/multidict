@@ -14,6 +14,231 @@ Changelog
 
 .. towncrier release notes start
 
+7.3.0
+=====
+
+*(2026-12-15)*
+
+
+Bug fixes
+---------
+
+- Fixed :meth:`~multidict.MultiDict.update` of the C extension taking
+  time quadratic in the number of entries a key had when it removed them,
+  so updating a key repeated thousands of times took hundreds of
+  milliseconds; it became linear, as in the pure-Python implementation,
+  also when the same call added enough new keys to grow the table
+  -- by :user:`aarav989` and :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1838`, :issue:`1846`.
+
+- Fixed crashes in the C extension when ``__init__()`` was called again on a
+  :class:`~multidict.MultiDictProxy` or :class:`~multidict.CIMultiDictProxy`
+  in the middle of another operation that used the proxy, releasing the last
+  reference to the multidict it proxied. The call could come from a value's
+  ``__eq__()`` or ``__repr__()``, a key's ``__hash__()``, a finalizer run by
+  the garbage collector on Python 3.11, or another thread on free-threaded
+  Python -- by :user:`aarav989` and :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1840`, :issue:`1847`, :issue:`1848`.
+
+- Fixed the pure-Python implementation taking ``None`` or another false
+  argument, such as ``0`` or ``False``, for no argument in the
+  :class:`~multidict.MultiDict` and :class:`~multidict.CIMultiDict`
+  constructors, :meth:`~multidict.MultiDict.extend`,
+  :meth:`~multidict.MultiDict.update` and :meth:`~multidict.MultiDict.merge`,
+  a regression in 6.2.0; it raised :exc:`TypeError` again, as the C extension
+  did, and stopped testing the argument's truth value, which had rejected an
+  iterable whose ``__bool__()`` raised. The type hints of these methods
+  stopped accepting ``None`` -- by :user:`provos`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1842`.
+
+- Fixed the pure-Python implementation taking an ``arg`` keyword argument
+  for the positional argument of the :class:`~multidict.MultiDict` and
+  :class:`~multidict.CIMultiDict` constructors,
+  :meth:`~multidict.MultiDict.extend`, :meth:`~multidict.MultiDict.update`
+  and :meth:`~multidict.MultiDict.merge`, a regression in 6.9.0;
+  ``MultiDict(arg=1)`` created the key ``arg`` again, as the C extension
+  did -- by :user:`provos`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1842`.
+
+- Changed the :exc:`TypeError` raised for a non-:class:`str` key to name the
+  class of the multidict, a subclass included, instead of a fixed
+  ``MultiDict`` or ``CIMultiDict``; the pure-Python ``CIMultiDict`` used to
+  name ``MultiDict`` -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1849`.
+
+- Changed the C extension's equality to match the pure-Python
+  implementation: it returned ``NotImplemented`` for an operand that is
+  not a :class:`collections.abc.Mapping` instead of raising
+  :exc:`TypeError` or comparing a duck-typed object, and looked up a
+  mapping's values with ``get()``, so comparing with a
+  :class:`~collections.defaultdict` stopped inserting keys into it
+  -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1850`.
+
+- Fixed the C extension reading a mapping without an ``items()`` method as a
+  sequence of pairs, which split the keys of an iterable one such as
+  :class:`sqlite3.Row` into characters; it read ``keys()`` and
+  ``__getitem__()`` instead, as :class:`dict` and the pure-Python
+  implementation do. Stopped swallowing a :exc:`TypeError` or
+  :exc:`AttributeError` raised by a mapping's ``items()``, ``keys()`` or
+  ``__getitem__()`` and reading the mapping as a sequence instead
+  -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1851`.
+
+- Fixed the C extension comparing keys and items views equal to a
+  :class:`list`, a :class:`tuple` or any other sized iterable holding the
+  same elements, and ordering them against one with ``<``, ``<=``, ``>``
+  and ``>=``. Comparing with anything other than a
+  :class:`collections.abc.Set` was changed to return
+  :data:`NotImplemented`, as in the pure-Python implementation and
+  :class:`dict` views, so ``MultiDict(a=1).keys() == ['a']`` became
+  ``False`` and ``MultiDict(a=1).keys() <= ['a']`` started raising
+  :exc:`TypeError` -- by :user:`Harp404`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1853`.
+
+- Fixed a segmentation fault on a debug build of CPython, whose
+  :c:func:`PyObject_GC_Track` traversed a recycled multidict before it
+  was fully set up -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1857`.
+
+- Fixed a deadlock in the pure-Python implementation on free-threaded Python
+  when a thread called ``__init__()`` on a :class:`~multidict.MultiDictProxy`
+  or :class:`~multidict.CIMultiDictProxy` while another thread compared the
+  proxy or passed it to a constructor, ``update()``, ``extend()``,
+  ``merge()`` or a view's set operation, by reading the proxied multidict
+  once, before locking it -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1860`.
+
+- Fixed :exc:`AttributeError` and :exc:`IndexError` raised by the pure-Python
+  ``items()`` view's ``in``, ``isdisjoint()``, ``|``, and ``&`` and ``-`` with
+  the view on the right, when the compared value's ``__eq__()`` mutated the
+  multidict. They compared values while still walking the hash table, and
+  changed to collect the key's values first, as the C extension already did
+  -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1861`.
+
+- Fixed the pure-Python implementation finding no match for a value that
+  was the very object stored but compared unequal to itself, such as
+  ``float('nan')``, in ``items()`` and ``values()`` membership, ``items()``
+  set operations and ``==``. It started treating the same object as equal,
+  as the C extension and :class:`dict` did. Both implementations also
+  changed to compare ``items()`` values as :class:`dict` views did:
+  membership, ``&`` and ``isdisjoint()`` called ``__eq__()`` of the stored
+  value first, and ``|``, ``-`` and ``^`` looked the right operand's items
+  up by hash among the left operand's, whose ``__eq__()`` ran first
+  -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1862`.
+
+- Fixed ``other & md.items()`` in the C extension answering with the
+  multidict's value in place of the item ``other`` held, so
+  ``[('k', True)] & MultiDict(k=1).items()`` gave ``{('k', 1)}``; it
+  changed to return ``other``'s items, as the pure-Python implementation
+  and :class:`dict` views did -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1863`.
+
+- Fixed ``in`` on the pure-Python ``items()`` view taking only a
+  :class:`tuple` or a :class:`list` for a pair, so ``'ab' in
+  MultiDict(a='b').items()`` was ``False``; it changed to take any object
+  of two items, as the C extension did. A :class:`dict` stopped counting as
+  a pair in either implementation, where the C extension had raised
+  :exc:`TypeError`, and the C extension changed to read other objects'
+  items by subscript, as the pure-Python one did -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1864`.
+
+- Fixed ``other - md.keys()`` ignoring the multidict when ``other`` was an
+  iterator, returning all of ``other``'s keys, and ``other | md.items()``
+  of the C extension adding the multidict's pairs that ``other`` already
+  held when ``other`` was an iterator. Both read ``other`` twice and changed
+  to read it once -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1865`.
+
+- Fixed :exc:`AttributeError` and :exc:`IndexError` raised by lookups and
+  deletions of the pure-Python implementation, such as
+  :meth:`~multidict.MultiDict.getall`, ``in``, ``del``,
+  :meth:`~multidict.MultiDict.popone` and ``md[key] = value``, when a
+  finalizer run by the garbage collector in the middle of the call resized
+  the multidict or removed the key, and stopped such a deletion, or a
+  resize the finalizer interrupted, from corrupting the multidict's table
+  -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1866`.
+
+
+Features
+--------
+
+- Stopped raising and clearing an :exc:`AttributeError` when the C extension
+  reads an iterable that is not a mapping, such as a generator of pairs, in
+  the constructor, :meth:`~multidict.MultiDict.extend`,
+  :meth:`~multidict.MultiDict.update` or :meth:`~multidict.MultiDict.merge`.
+  Each such call became about 3,900 instructions cheaper on the GIL build and
+  4,300 on the FT one, 44% of building a
+  :class:`~multidict.MultiDict` from 20 pairs -- by :user:`asvetlov`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1851`.
+
+
+Contributor-facing changes
+--------------------------
+
+- Modernized the GitHub issue and pull request templates
+  to guide contributors through bug reports and feature
+  requests more consistently -- by :user:`Polandia94`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1519`.
+
+- Synchronized the ``.yamllint`` configuration with the ``tox-dev``
+  template by adding the ``quoted-strings`` rule and removing redundant
+  quotes in GitHub Actions workflows -- by :user:`Fire162`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1830`.
+
+- Switched the ``Dependabot auto-merge`` workflow from the
+  ``pull_request_target`` event, which GitHub now blocks by default
+  in public repositories, to the ``pull_request`` event
+  -- by :user:`Dreamsorcerer`.
+
+  *Related issues and pull requests on GitHub:*
+  :issue:`1854`.
+
+
+----
+
+
 7.2.1
 =====
 

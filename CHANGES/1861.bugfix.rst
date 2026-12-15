@@ -1,6 +1,0 @@
-Fixed :exc:`AttributeError` and :exc:`IndexError` raised by the pure-Python
-``items()`` view's ``in``, ``isdisjoint()``, ``|``, and ``&`` and ``-`` with
-the view on the right, when the compared value's ``__eq__()`` mutated the
-multidict. They compared values while still walking the hash table, and
-changed to collect the key's values first, as the C extension already did
--- by :user:`asvetlov`.
