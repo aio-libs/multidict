@@ -25,7 +25,7 @@ __all__ = (
     "istr",
 )
 
-__version__ = "7.2.1"
+__version__ = "7.3.0"
 
 
 if TYPE_CHECKING or not USE_EXTENSIONS:
