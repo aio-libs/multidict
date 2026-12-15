@@ -110,3 +110,10 @@ build-frontend = "build"
 # Re-enable 32-bit builds (disabled by default in cibuildwheel 3.0)
 archs = ["auto", "auto32"]
 before-all = "yum install -y libffi-devel || apk add --upgrade libffi-dev || apt-get install libffi-dev"
+
+# Every test requirement has an i686 manylinux wheel or does not need cffi,
+# so do not depend on vault.almalinux.org, which the GitHub runners could
+# not resolve.
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_i686"
+before-all = ""
