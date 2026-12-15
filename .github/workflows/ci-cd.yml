@@ -123,7 +123,9 @@ jobs:
     uses: ./.github/workflows/reusable-cibuildwheel.yml
     with:
       check-name: Build manylinux wheels
-      runner-vm-os: ubuntu-latest
+      # Docker 29.4.2 on ubuntu-26.04 blocks socketcall(), which leaves the
+      # i686 containers without network; see actions/runner-images#14790.
+      runner-vm-os: ubuntu-24.04
       timeout-minutes: 25
       source-tarball-name: >-
         ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
