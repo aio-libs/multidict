@@ -2,6 +2,6 @@ Fixed the pure-Python ``repr()`` of a multidict and of its ``keys()``,
 ``items()`` and ``values()`` views, the ``values()`` view's ``in``, and
 ``other | md.keys()``, walking on over a table that a key's or a value's
 own ``__repr__()``, ``__hash__()`` or ``__eq__()`` had changed. They
-listed, or answered from, pairs the multidict no longer held; they now
-raise :exc:`RuntimeError`, as the C extension's walk already did
--- by :user:`aarav989`.
+listed, or answered from, pairs the multidict no longer held; each of
+them started raising :exc:`RuntimeError` instead, as the C extension's
+walk already did -- by :user:`aarav989`.
