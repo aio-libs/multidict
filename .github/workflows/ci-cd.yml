@@ -15,6 +15,13 @@ on:
   schedule:
   - cron: 0 6 * * *  # Daily 6AM UTC build
 
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{
+      github.event.pull_request.number || github.run_id
+    }}
+  cancel-in-progress: true
+
 
 env:
   COLOR: >-  # Supposedly, pytest or coveragepy use this
@@ -65,9 +72,9 @@ jobs:
         ${{ steps.dist-filenames-detection.outputs.wheel-filename }}
     steps:
     - name: Checkout
-      uses: actions/checkout@v5
+      uses: actions/checkout@v7
     - name: Set up Python ${{ env.PYTHON_LATEST }}
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@v7
       with:
         python-version: ${{ env.PYTHON_LATEST }}
     - name: Install core libraries for build
@@ -91,7 +98,7 @@ jobs:
         }
         >> "${GITHUB_OUTPUT}"
     - name: Upload built artifacts for testing
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         if-no-files-found: error
         name: ${{ needs.pre-setup.outputs.dists-artifact-name  }}
@@ -107,9 +114,41 @@ jobs:
   lint:
     uses: ./.github/workflows/reusable-linters.yml
 
-  build-wheels-for-tested-arches:
+  build-linux-wheels:
     name: >-  # ${{ '' } is a hack to nest jobs under the same sidebar category
-      📦 Build wheels for tested arches${{ '' }}
+      📦 Build Linux wheels for testing${{ '' }}
+    needs:
+    - build-pure-python-dists
+    - pre-setup  # transitive, for accessing settings
+    uses: ./.github/workflows/reusable-cibuildwheel.yml
+    with:
+      check-name: Build manylinux wheels
+      # Docker 29.4.2 on ubuntu-26.04 blocks socketcall(), which leaves the
+      # i686 containers without network; see actions/runner-images#14790.
+      runner-vm-os: ubuntu-24.04
+      timeout-minutes: 25
+      source-tarball-name: >-
+        ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
+      dists-artifact-name: ${{ needs.pre-setup.outputs.dists-artifact-name }}
+      # The `test` job installs these wheels and runs the suite against
+      # them with coverage, so `cibuildwheel` doesn't test them again.
+      # The i686 ones, built at release time only, have no other test
+      # run, so they keep theirs.
+      environment-variables: |-
+        CIBW_TEST_SKIP=*-manylinux_x86_64
+
+        CIBW_SKIP<<EOF
+        ${{
+          (github.event_name == 'push' && contains(github.ref, 'refs/tags/'))
+          && '*-musllinux_*'
+          || '*_i686
+          *-musllinux_*'
+        }}
+        EOF
+
+  build-wheels-for-other-platforms:
+    name: >-  # ${{ '' } is a hack to nest jobs under the same sidebar category
+      📦 Build wheels for other platforms${{ '' }}
     needs:
     - build-pure-python-dists
     - pre-setup  # transitive, for accessing settings
@@ -122,31 +161,61 @@ jobs:
         - macos-latest
         tag:
         - ''
-        - 'musllinux'
+        - musllinux
         exclude:
         - runner-vm-os: windows-latest
-          tag: 'musllinux'
+          tag: musllinux
         - runner-vm-os: windows-11-arm
-          tag: 'musllinux'
+          tag: musllinux
         - runner-vm-os: macos-latest
-          tag: 'musllinux'
+          tag: musllinux
+        # manylinux wheels are built by ``build-linux-wheels`` instead.
+        - runner-vm-os: ubuntu-latest
+          tag: ''
+        # Skip windows-11-arm wheel build on PRs/pushes — tests run on
+        # windows-latest only, so the arm64 wheel is build-only and adds
+        # ~6 minutes of runner time per CI run. It is rebuilt at release
+        # time via ``build-wheels-for-odd-archs``.
+        #
+        # NOTE: The non-excluding branch of these two ternaries must be
+        # NOTE: the one carrying a non-empty value: `x && '' || 'none'`
+        # NOTE: always yields `'none'`, since `''` is falsy.
+        - runner-vm-os: windows-11-arm
+          tag: >-
+           ${{
+           (github.event_name == 'push' && github.ref_type == 'tag')
+           && 'none' || ''
+           }}
         - runner-vm-os: ubuntu-latest
           tag: >-
            ${{
-           (github.event_name != 'push' || github.ref_type != 'tag')
-           && 'musllinux' || 'none'
+           (github.event_name == 'push' && github.ref_type == 'tag')
+           && 'none' || 'musllinux'
            }}
     uses: ./.github/workflows/reusable-cibuildwheel.yml
     with:
       check-name: >-
         Build ${{ matrix.tag }} wheels on ${{ matrix.runner-vm-os }}
       runner-vm-os: ${{ matrix.runner-vm-os }}
-      timeout-minutes: 25
+      # A tag run also builds and tests the universal2 macOS wheels, on both
+      # architectures, which takes about 30 minutes.
+      timeout-minutes: 45
       source-tarball-name: >-
         ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
       dists-artifact-name: ${{ needs.pre-setup.outputs.dists-artifact-name }}
+      # CIBW_TEST_SKIP: x86_64 macOS wheels are tested under Rosetta at
+      # about twice the arm64 cost. Pull requests build them but leave
+      # the testing to the master, merge queue and tag runs.
       environment-variables: |-
         CIBW_ARCHS_MACOS=x86_64 arm64 universal2
+
+        CIBW_TEST_SKIP<<EOF
+        ${{
+          (github.event_name == 'pull_request')
+          && '*-macosx_x86_64'
+          || ''
+        }}
+        EOF
 
         CIBW_SKIP<<EOF
         ${{
@@ -158,53 +227,41 @@ jobs:
           || (matrix.tag == 'musllinux') && '*-manylinux_*'
         || '*-musllinux_*'
         }}
-        pp*
         EOF
 
   test:
     name: >-
-      Test ${{ matrix.os }}
-      ${{ matrix.pyver }}
+      Test ${{ matrix.pyver }}
       ${{ matrix.no-extensions == 'Y' && ' ' || 'ext' }}
       ${{ matrix.debug == 'Y' && 'debug' || '' }}
     needs:
+    - build-linux-wheels
     - build-pure-python-dists  # transitive, for accessing settings
-    - build-wheels-for-tested-arches
     - pre-setup  # transitive, for accessing settings
+    # macOS and Windows wheels are tested by `cibuildwheel` itself, on the
+    # same suite; only the Linux ones are re-tested here, for coverage.
     strategy:
       matrix:
         pyver:
+        - 3.15t
+        - 3.15
         - 3.14t
         - 3.14
-        - 3.13t
+        # Skipping 3.13t because cibuildwheel dropped support
         - 3.13
         - 3.12
         - 3.11
-        - "3.10"
-        - 3.9
-        no-extensions: ['', 'Y']
-        os: [ubuntu, macos, windows]
-        debug: ['', 'Y']
+        no-extensions: ['', Y]
+        debug: ['', Y]
         exclude:
         - no-extensions: Y
           debug: Y
-        - os: macos
-          no-extensions: Y
-        - os: windows
-          no-extensions: Y
-        - os: macos
-          pyver: 3.13t  # this is still tested within cibuildwheel
-        - os: windows
-          pyver: 3.13t  # this is still tested within cibuildwheel
-        - no-extensions: Y
-          debug: Y
         include:
-        - pyver: pypy-3.9
+        - pyver: pypy-3.11
           no-extensions: Y
-          os: ubuntu
           debug: ''
       fail-fast: false
-    runs-on: ${{ matrix.os }}-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
 
     continue-on-error: >-
@@ -232,14 +289,14 @@ jobs:
           ${{ needs.pre-setup.outputs.dists-artifact-name }}
     - name: Download distributions
       if: steps.build_type.outputs.build_type == 'wheel'
-      uses: actions/download-artifact@v6
+      uses: actions/download-artifact@v8
       with:
         pattern: ${{ needs.pre-setup.outputs.dists-artifact-name }}*
         merge-multiple: true
         path: dist
 
     - name: Setup Python ${{ matrix.pyver }}
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@v7
       with:
         python-version: ${{ matrix.pyver }}
         allow-prereleases: true
@@ -275,7 +332,7 @@ jobs:
         echo "dir=$(pip cache dir)" >> "${GITHUB_OUTPUT}"
       shell: bash
     - name: Cache PyPI
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         key: >-
           pip-ci-${{
@@ -368,7 +425,7 @@ jobs:
     - name: Produce markdown test summary from JUnit
       if: >-
         !cancelled()
-      uses: test-summary/action@v2.4
+      uses: test-summary/action@v2.6
       with:
         paths: .test-results/pytest/test.xml
     - name: Append coverage results to Job Summary
@@ -389,26 +446,136 @@ jobs:
         && exit 1
       shell: bash
     - name: Prepare coverage artifact
-      # combining Linux and Windows paths is tricky, left this exercise for
-      # others multidict has no Windows or macOS specific code paths anyway
-      if: ${{ matrix.os == 'ubuntu' }}
       uses: aio-libs/prepare-coverage@v24.9.2
 
 
-  benchmark:
-    name: Benchmark
+  test-cython-capi:
+    name: Test the optional Cython C API binding
     needs:
+    - build-pure-python-dists  # for the sdist to build and test from
     - pre-setup  # transitive, for accessing settings
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-    - name: Checkout project
-      uses: actions/checkout@v5
-    - name: Setup Python 3.13
-      id: python-install
-      uses: actions/setup-python@v6
+    - name: Retrieve the project source from an sdist inside the GHA artifact
+      uses: re-actors/checkout-python-sdist@release/v2
       with:
-        python-version: 3.13
+        source-tarball-name: >-
+          ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
+        workflow-artifact-name: >-
+          ${{ needs.pre-setup.outputs.dists-artifact-name }}
+    - name: Setup Python 3.13
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.13"
+        cache: pip
+        cache-dependency-path: requirements/*.txt
+    - name: Install dependencies
+      uses: py-actions/py-dependency-install@v4
+      with:
+        path: requirements/pytest.txt
+    - name: Install Cython
+      # Never a real dependency of multidict itself (kept out of
+      # `pyproject.toml`'s `[build-system] requires`, so ordinary installs
+      # and every release wheel build never see it); this job is the one
+      # place that deliberately opts in, to prove multidict._testcyapi
+      # still builds and the capsule stays usable from Cython.
+      run: python -m pip install -r requirements/cython.txt
+    - name: Self-install with Cython available
+      # An isolated build would only ever see `[build-system] requires`,
+      # never this job's own ambient Cython -- `--no-build-isolation` is
+      # what lets `setup.py` notice it and build multidict._testcyapi too.
+      run: python -m pip install -e . --no-build-isolation
+    - name: Confirm multidict._testcyapi actually built
+      run: python -c "import multidict._testcyapi"
+    - name: Run the C API capsule tests
+      env:
+        MULTIDICT_TEST_REQUIRE_CYAPI: 1
+      run: >-
+        python -Im pytest tests/test_capi.py tests/test_get_include.py
+        -v --cov-report xml
+    - name: Append coverage results to Job Summary
+      if: '!cancelled()'
+      run: >-
+        python -Im coverage report --format=markdown
+        >> "${GITHUB_STEP_SUMMARY}"
+      shell: bash
+    - name: Prepare coverage artifact
+      uses: aio-libs/prepare-coverage@v24.9.2
+
+
+  inlining:
+    name: Inlining
+    needs:
+    - build-pure-python-dists  # for the sdist to build and test from
+    - pre-setup  # transitive, for accessing settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Retrieve the project source from an sdist inside the GHA artifact
+      uses: re-actors/checkout-python-sdist@release/v2
+      with:
+        source-tarball-name: >-
+          ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
+        workflow-artifact-name: >-
+          ${{ needs.pre-setup.outputs.dists-artifact-name }}
+    - name: Setup Python 3.14
+      id: python-gil
+      uses: actions/setup-python@v7
+      with:
+        python-version: 3.14
+    - name: Setup Python 3.14t
+      id: python-ft
+      uses: actions/setup-python@v7
+      with:
+        python-version: 3.14t
+        allow-prereleases: true
+    - name: Show the compiler version
+      run: gcc --version
+    - name: Check that the hot paths keep their helpers inlined
+      run: >-
+        python tools/check_inlining.py
+        --python '${{ steps.python-gil.outputs.python-path }}'
+        --python '${{ steps.python-ft.outputs.python-path }}'
+
+  benchmark:
+    name: Benchmark ${{ matrix.build }} ${{ matrix.shard }}
+    needs:
+    - pre-setup  # transitive, for accessing settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Sharded to shorten the wall clock; CodSpeed merges every job's upload
+    # for one commit into a single report. FT benchmark IDs get an `ft`
+    # suffix from tests/conftest.py, so the two builds never collide.
+    strategy:
+      fail-fast: false
+      matrix:
+        build:
+        - GIL
+        - FT
+        shard:
+        - 1
+        - 2
+        include:
+        - build: GIL
+          python-version: '3.14'
+        - build: FT
+          python-version: 3.14t
+        - shard: 1
+          marks: not benchmark_shard_2
+        - shard: 2
+          marks: benchmark_shard_2
+    steps:
+    # The only test job still on a repository checkout: the CodSpeed
+    # runner opens the workspace as a git repository and fails without
+    # one, so it can't work from an unpacked sdist.
+    - name: Checkout project
+      uses: actions/checkout@v7
+    - name: Setup Python ${{ matrix.python-version }}
+      id: python-install
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ matrix.python-version }}
         cache: pip
         cache-dependency-path: requirements/*.txt
     - name: Install dependencies
@@ -418,14 +585,368 @@ jobs:
     - name: Self-install
       run: python -m pip install -e .
     - name: Run benchmarks
-      uses: CodSpeedHQ/action@v4
+      uses: CodSpeedHQ/action@v5.8.1
       env:
         PYTHONHASHSEED: 0
       with:
         token: ${{ secrets.CODSPEED_TOKEN }}
         # Note: -I is missed, otherwise PYTHONHASHSEED is ignored
-        run: python -m pytest --no-cov -vvvvv --codspeed
-        mode: instrumentation
+        run: >-
+          python -m pytest --no-cov -vvvvv --codspeed
+          -m '${{ matrix.marks }}'
+          tests/test_multidict_benchmarks.py
+          tests/test_views_benchmarks.py
+          tests/test_watched_benchmarks.py
+        mode: simulation
+
+  hypothesis-gil:
+    name: Hypothesis (GIL)
+    needs:
+    - build-pure-python-dists  # for the sdist to build and test from
+    - pre-setup  # transitive, for accessing settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Retrieve the project source from an sdist inside the GHA artifact
+      uses: re-actors/checkout-python-sdist@release/v2
+      with:
+        source-tarball-name: >-
+          ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
+        workflow-artifact-name: >-
+          ${{ needs.pre-setup.outputs.dists-artifact-name }}
+    - name: Setup Python 3.13
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.13"
+        cache: pip
+        cache-dependency-path: requirements/*.txt
+    - name: Install dependencies
+      uses: py-actions/py-dependency-install@v4
+      with:
+        path: requirements/pytest.txt
+    - name: Install Hypothesis
+      # Kept out of requirements/pytest.txt: hypothesis now ships a Rust
+      # extension, and pulling it into jobs that never run `-m hypothesis`
+      # (wheel-testing in particular) forces a from-source build with
+      # maturin/rustup on platforms lacking a prebuilt wheel, e.g.
+      # musllinux i686.
+      run: python -m pip install -r requirements/pytest-hypothesis.txt
+    - name: Self-install
+      run: python -m pip install -e .
+    - name: Run the Hypothesis test suite
+      # `-m hypothesis` overrides pytest.ini's default `-m "not hypothesis"`:
+      # these tests are excluded from the regular `test` job (and from
+      # asan/tsan/wheel-testing) and only run here. A single run already
+      # covers both the C-extension and pure-Python backends, since the
+      # `any_multidict_class`-style fixtures import both directly.
+      run: >-
+        python -Im pytest tests -v
+        --cov-report xml
+        --junitxml=.test-results/pytest/test.xml
+        -m hypothesis
+    - name: Produce markdown test summary from JUnit
+      if: >-
+        !cancelled()
+      uses: test-summary/action@v2.6
+      with:
+        paths: .test-results/pytest/test.xml
+    - name: Append coverage results to Job Summary
+      if: >-
+        !cancelled()
+      run: >-
+        python -Im coverage report --format=markdown
+        >> "${GITHUB_STEP_SUMMARY}"
+      shell: bash
+    - name: Prepare coverage artifact
+      uses: aio-libs/prepare-coverage@v24.9.2
+
+  hypothesis-ft:
+    name: Hypothesis (FT)
+    needs:
+    - build-pure-python-dists  # for the sdist to build and test from
+    - pre-setup  # transitive, for accessing settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Retrieve the project source from an sdist inside the GHA artifact
+      uses: re-actors/checkout-python-sdist@release/v2
+      with:
+        source-tarball-name: >-
+          ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
+        workflow-artifact-name: >-
+          ${{ needs.pre-setup.outputs.dists-artifact-name }}
+    - name: Setup Python 3.14t
+      uses: actions/setup-python@v7
+      with:
+        python-version: 3.14t
+        allow-prereleases: true
+        cache: pip
+        cache-dependency-path: requirements/*.txt
+    - name: Install dependencies
+      uses: py-actions/py-dependency-install@v4
+      with:
+        path: requirements/pytest.txt
+    - name: Install Hypothesis
+      # See the same step in the `hypothesis-gil` job for why this is kept
+      # out of requirements/pytest.txt.
+      run: python -m pip install -r requirements/pytest-hypothesis.txt
+    - name: Self-install
+      run: python -m pip install -e .
+    - name: Run the Hypothesis test suite
+      # Free-threaded: the only build test_reciprocal_ops_no_deadlock's
+      # body actually runs under (it's a no-op elsewhere), and real thread
+      # parallelism makes the C-extension race fuzzing more likely to
+      # exercise the "changed during iteration" path too.
+      run: >-
+        python -Im pytest tests -v
+        --cov-report xml
+        --junitxml=.test-results/pytest/test.xml
+        -m hypothesis
+    - name: Produce markdown test summary from JUnit
+      if: >-
+        !cancelled()
+      uses: test-summary/action@v2.6
+      with:
+        paths: .test-results/pytest/test.xml
+    - name: Append coverage results to Job Summary
+      if: >-
+        !cancelled()
+      run: >-
+        python -Im coverage report --format=markdown
+        >> "${GITHUB_STEP_SUMMARY}"
+      shell: bash
+    - name: Prepare coverage artifact
+      uses: aio-libs/prepare-coverage@v24.9.2
+
+  asan:
+    name: AddressSanitizer
+    needs:
+    - build-pure-python-dists  # for the sdist to build and test from
+    - pre-setup  # transitive, for accessing settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Retrieve the project source from an sdist inside the GHA artifact
+      uses: re-actors/checkout-python-sdist@release/v2
+      with:
+        source-tarball-name: >-
+          ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
+        workflow-artifact-name: >-
+          ${{ needs.pre-setup.outputs.dists-artifact-name }}
+    - name: Setup Python 3.13
+      uses: actions/setup-python@v7
+      with:
+        python-version: 3.13
+        cache: pip
+        cache-dependency-path: requirements/*.txt
+    - name: Install dependencies
+      uses: py-actions/py-dependency-install@v4
+      with:
+        path: requirements/pytest.txt
+    - name: Self-install with AddressSanitizer and UndefinedBehaviorSanitizer
+      env:
+        MULTIDICT_DEBUG_BUILD: 1
+        MULTIDICT_ASAN_BUILD: 1
+      run: python -m pip install -e .
+    - name: Enable core dumps
+      run: |
+        sudo mkdir -p /tmp/cores
+        sudo chmod 1777 /tmp/cores
+        # A plain path (not a "|pipe" one) bypasses apport, which
+        # otherwise intercepts the core before we can collect it.
+        echo '/tmp/cores/core.%e.%p.%t' | sudo tee /proc/sys/kernel/core_pattern
+      shell: bash
+    - name: Run the test suite under AddressSanitizer
+      env:
+        # detect_leaks=0: CPython itself retains allocations at
+        # shutdown (interned strings, caches) that LeakSanitizer
+        # would otherwise report as leaks unrelated to multidict.
+        # disable_coredump=0: the sanitizer runtime disables core dumps
+        # for its own aborts by default, independently of the kernel
+        # core_pattern/ulimit setup above.
+        ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:disable_coredump=0
+        # pymalloc serves small blocks (<= 512 bytes, most hash tables)
+        # from its own arenas, so ASan never sees them freed and misses
+        # use-after-free on them. Route every allocation through libc
+        # malloc instead. Free-threaded builds reject this value (they
+        # only accept the mimalloc allocators), so keep this job on a
+        # GIL build.
+        PYTHONMALLOC: malloc
+      run: |
+        ulimit -c unlimited
+        ASAN_SO="$(cc -print-file-name=libasan.so)"
+        # --capture=no: the sanitizer runtime writes its report straight
+        # to fd 2. pytest's default capturing dups that fd per test and
+        # only prints the buffer for a failing test, but a sanitizer
+        # abort calls _exit() before pytest gets to flush it, silently
+        # dropping the report. Uncaptured output goes straight to the
+        # job log instead.
+        # No -I: it implies -E, which ignores PYTHONMALLOC and leaves
+        # small allocations in pymalloc arenas that ASan cannot check.
+        LD_PRELOAD="${ASAN_SO}" python -m pytest tests -q --no-cov \
+          --capture=no -k "not test_leak"
+      shell: bash
+    - name: Check for a core dump
+      id: check-core
+      if: failure()
+      run: |
+        if compgen -G "/tmp/cores/core.*" > /dev/null; then
+          echo "found=true" >> "${GITHUB_OUTPUT}"
+        else
+          echo "found=false" >> "${GITHUB_OUTPUT}"
+        fi
+      shell: bash
+    - name: Copy the interpreter binary for postmortem debugging
+      if: failure() && steps.check-core.outputs.found == 'true'
+      run: cp "$(command -v python)" /tmp/cores/python-asan
+      shell: bash
+    - name: Upload core dump on crash
+      if: failure() && steps.check-core.outputs.found == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: asan-coredump
+        path: |
+          /tmp/cores/core.*
+          /tmp/cores/python-asan
+          multidict/*.so
+        if-no-files-found: ignore
+        retention-days: 7
+
+  tsan:
+    name: ThreadSanitizer
+    needs:
+    - build-pure-python-dists  # for the sdist to build and test from
+    - pre-setup  # transitive, for accessing settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Pinned to 3.14 for now; bump deliberately (and the cache key
+      # below along with it) rather than tracking latest automatically.
+      TSAN_CPYTHON_VERSION: 3.14.7
+      # SHA-256 of Python-3.14.7.tar.xz from python.org/ftp/python/, so a
+      # substituted or corrupted download is caught before it's extracted
+      # and executed. Update this alongside TSAN_CPYTHON_VERSION.
+      TSAN_CPYTHON_SHA256: >-
+        3b48dac8fb59f62eaa67ac83c1eb12bda1b7a08406dd286e252c11a66be27f81
+      TSAN_CPYTHON_PREFIX: /home/runner/tsan-cpython
+    steps:
+    - name: Retrieve the project source from an sdist inside the GHA artifact
+      uses: re-actors/checkout-python-sdist@release/v2
+      with:
+        source-tarball-name: >-
+          ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
+        workflow-artifact-name: >-
+          ${{ needs.pre-setup.outputs.dists-artifact-name }}
+    - name: Cache the TSan-instrumented free-threaded CPython build
+      id: tsan-cpython-cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ env.TSAN_CPYTHON_PREFIX }}
+        # NOTE: There's no other way to invalidate this cache, so bump
+        # NOTE: the trailing "-vN" suffix whenever the configure
+        # NOTE: invocation below changes.
+        key: >-
+          tsan-cpython-${{ runner.os }}-${{ env.TSAN_CPYTHON_VERSION }}-v1
+    - name: Install CPython build dependencies
+      if: steps.tsan-cpython-cache.outputs.cache-hit != 'true'
+      run: |
+        sudo apt-get update
+        sudo apt-get install --no-install-recommends -y \
+          build-essential libssl-dev zlib1g-dev libbz2-dev \
+          libreadline-dev libsqlite3-dev libncurses-dev libffi-dev \
+          liblzma-dev uuid-dev
+      shell: bash
+    - name: >-
+        Build a TSan-instrumented free-threaded
+        CPython ${{ env.TSAN_CPYTHON_VERSION }}
+      if: steps.tsan-cpython-cache.outputs.cache-hit != 'true'
+      run: |
+        curl -fsSL -o /tmp/cpython-tsan-src.tar.xz \
+          "https://www.python.org/ftp/python/${TSAN_CPYTHON_VERSION}/Python-${TSAN_CPYTHON_VERSION}.tar.xz"
+        echo "${TSAN_CPYTHON_SHA256}  /tmp/cpython-tsan-src.tar.xz" \
+          | sha256sum --check --strict -
+        mkdir -p /tmp/cpython-tsan-src
+        tar -xf /tmp/cpython-tsan-src.tar.xz -C /tmp/cpython-tsan-src \
+          --strip-components=1
+        cd /tmp/cpython-tsan-src
+        CC=clang CXX=clang++ ./configure \
+          --disable-gil \
+          --with-thread-sanitizer \
+          --prefix="${TSAN_CPYTHON_PREFIX}"
+        make -j"$(nproc)"
+        make install
+      shell: bash
+    - name: Self-install multidict against the TSan-instrumented CPython
+      env:
+        CC: clang
+        CXX: clang++
+        MULTIDICT_DEBUG_BUILD: 1
+        MULTIDICT_TSAN_BUILD: 1
+      run: >-
+        "${{ env.TSAN_CPYTHON_PREFIX }}/bin/python3.14t"
+        -m pip install -e .
+      shell: bash
+    - name: Install test dependencies
+      run: >-
+        "${{ env.TSAN_CPYTHON_PREFIX }}/bin/python3.14t"
+        -m pip install -r requirements/pytest.txt
+      shell: bash
+    - name: Enable core dumps
+      run: |
+        sudo mkdir -p /tmp/cores
+        sudo chmod 1777 /tmp/cores
+        # A plain path (not a "|pipe" one) bypasses apport, which
+        # otherwise intercepts the core before we can collect it.
+        echo '/tmp/cores/core.%e.%p.%t' | sudo tee /proc/sys/kernel/core_pattern
+      shell: bash
+    - name: Run the test suite under ThreadSanitizer
+      env:
+        # Fail the job as soon as a race is detected instead of only
+        # logging it: an undetected race would otherwise still show
+        # up as "tests passed".
+        # disable_coredump=0: the sanitizer runtime disables core dumps
+        # for its own aborts by default, independently of the kernel
+        # core_pattern/ulimit setup above.
+        # suppressions: the reports that are benign by design; see the
+        # file. Read once at startup, relative to the checkout.
+        TSAN_OPTIONS: >-
+          halt_on_error=1:disable_coredump=0:suppressions=tools/tsan_suppressions.txt
+      run: |
+        ulimit -c unlimited
+        # --capture=no: the sanitizer runtime writes its report straight
+        # to fd 2. pytest's default capturing dups that fd per test and
+        # only prints the buffer for a failing test, but a sanitizer
+        # abort calls _exit() before pytest gets to flush it, silently
+        # dropping the report. Uncaptured output goes straight to the
+        # job log instead.
+        "${{ env.TSAN_CPYTHON_PREFIX }}/bin/python3.14t" \
+          -m pytest tests -q --no-cov --capture=no \
+          -k "not test_leak" \
+          --ignore=tests/test_multidict_benchmarks.py \
+          --ignore=tests/test_views_benchmarks.py \
+          --ignore=tests/test_watched_benchmarks.py
+      shell: bash
+    - name: Check for a core dump
+      id: check-core
+      if: failure()
+      run: |
+        if compgen -G "/tmp/cores/core.*" > /dev/null; then
+          echo "found=true" >> "${GITHUB_OUTPUT}"
+        else
+          echo "found=false" >> "${GITHUB_OUTPUT}"
+        fi
+      shell: bash
+    - name: Upload core dump on crash
+      if: failure() && steps.check-core.outputs.found == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: tsan-coredump
+        path: |
+          /tmp/cores/core.*
+          ${{ env.TSAN_CPYTHON_PREFIX }}/bin/python3.14t
+          multidict/*.so
+        if-no-files-found: ignore
+        retention-days: 7
 
   test-summary:
     name: Tests status
@@ -434,10 +955,17 @@ jobs:
     timeout-minutes: 1
     needs:
     - build-pure-python-dists  # transitive, for accessing settings
+    - build-wheels-for-other-platforms
     - lint
     - pre-setup  # transitive, for accessing settings
     - test
+    - test-cython-capi
     - benchmark
+    - inlining
+    - hypothesis-gil
+    - hypothesis-ft
+    - asan
+    - tsan
     steps:
     - name: Decide whether the needed jobs succeeded or failed
       uses: re-actors/alls-green@release/v1
@@ -451,7 +979,7 @@ jobs:
         workflow-artifact-name: >-
           ${{ needs.pre-setup.outputs.dists-artifact-name }}
     - name: Download artifacts
-      uses: actions/download-artifact@v6
+      uses: actions/download-artifact@v8
       with:
         pattern: coverage*
         merge-multiple: true
@@ -469,7 +997,7 @@ jobs:
         coverage xml
       shell: bash
     - name: Send coverage data to Codecov
-      uses: codecov/codecov-action@v5
+      uses: codecov/codecov-action@v7
       with:
         fail_ci_if_error: true
         files: coverage.xml
@@ -504,50 +1032,162 @@ jobs:
         - ppc64le
         - s390x
         - armv7l
+        - riscv64
         tag:
         - ''
         - musllinux
+        include:
+        # Build aarch64 natively on the GH-hosted ARM runner instead of
+        # x86_64-under-QEMU; this drops the build from ~40 min of emulation
+        # to a few minutes of native execution. Each `(qemu, tag)` combo
+        # is listed explicitly so the include unambiguously augments the
+        # existing matrix cell rather than relying on the partial-key
+        # merge behaviour of `matrix.include`.
+        - qemu: aarch64
+          tag: ''
+          runner-vm-os: ubuntu-24.04-arm
+          native-arch: true
+        - qemu: aarch64
+          tag: musllinux
+          runner-vm-os: ubuntu-24.04-arm
+          native-arch: true
+        # armv7l also builds on aarch64 hosts. We still register QEMU so
+        # binfmt picks up the 32-bit ARM userspace handler regardless of
+        # whether the host kernel has CONFIG_COMPAT enabled. Even with
+        # emulation, aarch64-on-aarch64 hosting beats x86_64 by a wide
+        # margin.
+        - qemu: armv7l
+          tag: ''
+          runner-vm-os: ubuntu-24.04-arm
+        - qemu: armv7l
+          tag: musllinux
+          runner-vm-os: ubuntu-24.04-arm
     uses: ./.github/workflows/reusable-cibuildwheel.yml
     with:
       check-name: >-
         Build ${{ matrix.tag }} wheels for ${{ matrix.qemu }}
-      qemu: true
+      qemu: ${{ ! matrix.native-arch }}
+      runner-vm-os: ${{ matrix.runner-vm-os || 'ubuntu-latest' }}
       timeout-minutes: 120
       source-tarball-name: >-
         ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
       dists-artifact-name: ${{ needs.pre-setup.outputs.dists-artifact-name }}
       # CIBW_ARCHS_LINUX: Build emulated architectures if QEMU, else "auto"
+      # CIBW_BUILD_FRONTEND: override pyproject.toml's `build[uv]` because
+      # the pypa odd-arch containers do not ship `uv` preinstalled
+      # CIBW_TEST_COMMAND: under QEMU, skip the pure-Python runs of the tests
+      # marked `expensive`, and the `threaded` ones on GIL builds; they took
+      # manylinux riscv64 past its timeout
       environment-variables: |-
         CIBW_ARCHS_LINUX=${{ matrix.qemu }}
 
         CIBW_ARCHS_MACOS=x86_64 arm64 universal2
 
+        CIBW_BUILD_FRONTEND=build
+
+        CIBW_TEST_COMMAND=pytest --no-cov {project}/tests -m "${{
+          !matrix.native-arch
+          && format(
+            '{0} and {1} and ',
+            'not (pure_python and expensive)',
+            'not (gil_build and threaded)'
+          )
+          || ''
+        }}not leaks and not hypothesis and not capi"
+
         CIBW_SKIP=${{
           (matrix.tag == 'musllinux')
           && '*-manylinux_*'
           || '*-musllinux_*'
-        }} pp*
+        }}
 
-  deploy:
-    name: Deploy
+  build-wheels-for-mobile-archs:
+    name: >-  # ${{ '' } is a hack to nest jobs under the same sidebar category
+      📦 Build wheels for mobile arches${{ '' }}
     needs:
     - build-pure-python-dists
+    - pre-deploy
+    - pre-setup  # transitive, for accessing settings
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - platform: ios
+          runner-vm-os: macos-latest
+        - platform: android
+          runner-vm-os: ubuntu-latest
+    uses: ./.github/workflows/reusable-cibuildwheel.yml
+    with:
+      check-name: >-
+        Build ${{ matrix.platform }} wheels on ${{ matrix.runner-vm-os }}
+      runner-vm-os: ${{ matrix.runner-vm-os }}
+      timeout-minutes: 60
+      source-tarball-name: >-
+        ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
+      dists-artifact-name: ${{ needs.pre-setup.outputs.dists-artifact-name }}
+      # iOS and Android wheels target Python 3.13+ (PEP 730, PEP 738).
+      # Tests are skipped here because mobile testing requires
+      # simulator/emulator setup outside the scope of this job.
+      environment-variables: |-
+        CIBW_PLATFORM=${{ matrix.platform }}
+
+        CIBW_TEST_SKIP=*
+
+  deploy:
+    name: Deploy (${{ matrix.group }})
+    needs:
+    - build-linux-wheels
+    - build-pure-python-dists
+    - build-wheels-for-mobile-archs
     - build-wheels-for-odd-archs
-    - build-wheels-for-tested-arches
+    - build-wheels-for-other-platforms
     - pre-setup  # transitive, for accessing settings
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Sequential release asset uploads plus their retry pauses need
+    # well over the 15 minutes the rest of the job takes.
+    timeout-minutes: 45
 
     permissions:
       contents: write  # IMPORTANT: mandatory for making GitHub Releases
       id-token: write  # IMPORTANT: mandatory for trusted publishing & sigstore
 
+    env:
+      TAG: ${{ github.ref_name }}
+
     environment:
       name: pypi
       url: https://pypi.org/p/${{ env.PROJECT_NAME }}
 
+    strategy:
+      # The PyPI publish mints one short-lived (15 minute) upload token per
+      # job and reuses it for every file, and the Sigstore step does the same
+      # with its OIDC identity. Publishing all 170+ dists from one job takes
+      # about 14 minutes even without PyPI hiccups, so a single retried
+      # upload makes the token expire partway through
+      # (pypa/gh-action-pypi-publish#307). Each group is its own job with
+      # fresh tokens and only handles its share of the dists.
+      #
+      # All groups target the pypi environment, so they are pending at the
+      # same time and a reviewer approves them in one review. The first group
+      # (job-index 0) creates the GitHub Release and the others wait for it.
+      # Shares are disjoint, and every step is idempotent, so a failed group
+      # can be re-run on its own.
+      #
+      # Each "N of M" label encodes its own position and the group count.
+      # Keep `group` the only matrix axis, so that job-index 0 stays the
+      # first label.
+      fail-fast: false
+      matrix:
+        group:
+        - 1 of 4
+        - 2 of 4
+        - 3 of 4
+        - 4 of 4
+
     steps:
     - name: Retrieve the project source from an sdist inside the GHA artifact
+      # Only the group that creates the Release reads the source tree.
+      if: ${{ strategy.job-index == 0 }}
       uses: re-actors/checkout-python-sdist@release/v2
       with:
         source-tarball-name: >-
@@ -556,20 +1196,78 @@ jobs:
           ${{ needs.pre-setup.outputs.dists-artifact-name }}
 
     - name: Download distributions
-      uses: actions/download-artifact@v6
+      uses: actions/download-artifact@v8
       with:
         pattern: ${{ needs.pre-setup.outputs.dists-artifact-name }}*
         merge-multiple: true
         path: dist
-    - run: |
-        tree
+    - name: Select this group's distributions
+      # A byte-order sort puts every dist in the same group on each run, so
+      # re-running one group only ever touches its own share. The sdist
+      # goes first: the first group makes the Release, which reads it.
+      id: group
+      shell: bash
+      env:
+        GROUP: ${{ matrix.group }}
+      run: |
+        set -euo pipefail
+        index=$(( ${GROUP%% of *} - 1 ))
+        count=${GROUP##* of }
+        shopt -s nullglob
+        mapfile -t all < <(
+          for f in dist/*.tar.gz; do echo "${f}"; done | LC_ALL=C sort
+          for f in dist/*.whl; do echo "${f}"; done | LC_ALL=C sort
+        )
+        i=0
+        inputs=()
+        for f in "${all[@]}"; do
+          if [ "$(( i % count ))" -eq "${index}" ]; then
+            inputs+=("${f}")
+          else
+            rm -f -- "${f}"
+          fi
+          i=$(( i + 1 ))
+        done
+        echo "Group ${GROUP} keeps ${#inputs[@]} of ${#all[@]} dist(s):"
+        printf '  %s\n' "${inputs[@]}"
+        echo "sigstore-inputs=${inputs[*]}" >> "${GITHUB_OUTPUT}"
     - name: Login
       run: |
         echo "${{ secrets.GITHUB_TOKEN }}" | gh auth login --with-token
+    - name: Check whether the GitHub Release already exists
+      # Allows re-running the deploy job after a partial failure (e.g. PyPI
+      # upload error) without the Make Release step failing with HTTP 422
+      # because the tag/release was created on a prior attempt. Treat
+      # only an HTTP 404 reply as "does not exist"; other failures (auth,
+      # rate-limit, network) re-raise so the job fails loudly instead of
+      # falling through to Make Release.
+      if: ${{ strategy.job-index == 0 }}
+      id: gh-release
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+            --silent 2>err; then
+          echo 'exists=true' >> "${GITHUB_OUTPUT}"
+        elif grep -q 'HTTP 404' err; then
+          echo 'exists=false' >> "${GITHUB_OUTPUT}"
+        else
+          cat err >&2
+          exit 1
+        fi
+    - name: Convert the changelog roles to Markdown for the release body
+      if: >-
+        strategy.job-index == 0
+        && steps.gh-release.outputs.exists != 'true'
+      run: |
+        python3 tools/release_notes_md.py CHANGES.rst CHANGES.md
     - name: Make Release
+      if: >-
+        strategy.job-index == 0
+        && steps.gh-release.outputs.exists != 'true'
       uses: aio-libs/create-release@v1.6.6
       with:
-        changes_file: CHANGES.rst
+        changes_file: CHANGES.md
         name: ${{ env.PROJECT_NAME }}
         version_file: ${{ env.PROJECT_NAME }}/__init__.py
         github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -581,26 +1279,64 @@ jobs:
           :issue:`(\d+)`
         fix_issue_repl: >-
           #\1
+    - name: Wait for the GitHub Release
+      # The other groups publish nothing until the first group has created
+      # the Release, so a failure to create it also blocks the PyPI upload.
+      # Only a 404 counts as "not yet"; any other failure re-raises.
+      if: ${{ strategy.job-index != 0 }}
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        for _ in $(seq 1 150); do
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+              --silent 2>err; then
+            exit 0
+          fi
+          if ! grep -q 'HTTP 404' err; then
+            cat err >&2
+            exit 1
+          fi
+          sleep 2
+        done
+        echo "GitHub Release ${TAG} did not appear in time" >&2
+        exit 1
 
     - name: >-
         Publish 🐍📦 to PyPI
       uses: pypa/gh-action-pypi-publish@release/v1
+      with:
+        # Allow re-running the deploy job after a partial PyPI upload
+        # without failing on dists that were already published.
+        skip-existing: true
 
     - name: Sign the dists with Sigstore
-      uses: sigstore/gh-action-sigstore-python@v3.1.0
+      uses: sigstore/gh-action-sigstore-python@v3.5.0
       with:
-        inputs: >-
-          ./dist/${{ needs.build-pure-python-dists.outputs.sdist-filename }}
-          ./dist/*.whl
+        inputs: ${{ steps.group.outputs.sigstore-inputs }}
 
     - name: Upload artifact signatures to GitHub Release
-      # Confusingly, this action also supports updating releases, not
-      # just creating them. This is what we want here, since we've manually
-      # created the release above.
-      uses: softprops/action-gh-release@v2
-      with:
-        # dist/ contains the built packages, which smoketest-artifacts/
-        # contains the signatures and certificates.
-        files: dist/**
+      # Upload one file at a time: a parallel burst of 500+ assets trips
+      # GitHub's secondary rate limit. Assets already on the release are
+      # skipped so a re-run only fills in what a previous attempt missed.
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+          --json assets --jq '.assets[].name' > "${RUNNER_TEMP}/existing"
+        for file in dist/*; do
+          if grep -qxF "$(basename "${file}")" "${RUNNER_TEMP}/existing"; then
+            continue
+          fi
+          for attempt in 1 2 3 4 5; do
+            if gh release upload "${TAG}" "${file}" \
+                --repo "${GITHUB_REPOSITORY}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 60))
+          done
+        done
 
 ...

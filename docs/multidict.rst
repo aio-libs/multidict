@@ -24,9 +24,26 @@ MultiDict
       >>> d
       <MultiDict ('a': 1, 'b': 2, 'a': 3)>
 
+   .. note::
+
+      ``d[key]``, :meth:`getone` and :meth:`get` silently return the
+      first value and ignore any others. When a key must carry exactly
+      one value, as with security-sensitive HTTP headers such as
+      ``Host``, ``Content-Length`` or ``Authorization``, fetch every value
+      with :meth:`getall` and reject the input unless there is exactly
+      one::
+
+         values = headers.getall('Host')
+         if len(values) != 1:
+             raise ValueError("expected exactly one Host header")
+         host = values[0]
+
    .. method:: len(d)
 
       Return the number of items in multidict *d*.
+
+      Every item counts, so when a key repeats this is larger than
+      ``len(d.keys())``.
 
    .. method:: d[key]
 
@@ -56,8 +73,12 @@ MultiDict
 
    .. method:: iter(d)
 
-      Return an iterator over the keys of the dictionary.
+      Return an iterator over the keys of the dictionary, each key once.
       This is a shortcut for ``iter(d.keys())``.
+
+      .. versionchanged:: 7.1
+
+         A repeated key is yielded once, not once per item.
 
    .. method:: add(key, value)
 
@@ -70,6 +91,38 @@ MultiDict
    .. method:: copy()
 
       Return a shallow copy of the dictionary.
+
+   .. method:: to_dict()
+
+      Return a :class:`dict` mapping each key to a list of all its
+      values, preserving insertion order, e.g.::
+
+         >>> d = MultiDict([('a', 1), ('b', 2), ('a', 3)])
+         >>> d.to_dict()
+         {'a': [1, 3], 'b': [2]}
+
+      The result is a new dictionary with fresh lists; mutating it
+      does not affect the multidict.
+
+      Every key maps to a list, even a key with a single value, so feeding
+      the result back does not reproduce the original:
+      ``MultiDict(d.to_dict())`` builds a multidict whose *values* are
+      lists. This differs from
+      :class:`dict`\\ ``(d)``, which keeps only the **first** value for each
+      key::
+
+         >>> dict(d)
+         {'a': 1, 'b': 2}
+
+      For :class:`CIMultiDict` the values are grouped by key identity, so
+      each key appears once under its first-seen spelling, the same keys
+      that :meth:`keys` yields::
+
+         >>> ci = CIMultiDict([('A', '1'), ('a', '2')])
+         >>> ci.to_dict()
+         {'A': ['1', '2']}
+
+      .. versionadded:: 6.9
 
    .. method:: getone(key[, default])
 
@@ -101,7 +154,22 @@ MultiDict
 
       Return a new view of the dictionary's keys.
 
-      View contains all keys, possibly with duplicates.
+      View contains each key once, as spelled in its first item, so it
+      agrees with ``d[key]``, which also returns the first item. Use
+      :meth:`items` to see every item::
+
+         >>> d = CIMultiDict([('X-Foo', '1'), ('x-foo', '2'), ('B', '3')])
+         >>> list(d.keys())
+         ['X-Foo', 'B']
+         >>> len(d.keys()), len(d)
+         (2, 3)
+         >>> list(d.items())
+         [('X-Foo', '1'), ('x-foo', '2'), ('B', '3')]
+
+      .. versionchanged:: 7.1
+
+         The view used to contain every item's key, so a repeated key
+         showed up once per item, under each item's spelling.
 
    .. method:: items()
 
@@ -117,8 +185,8 @@ MultiDict
 
    .. method:: popone(key[, default])
 
-      If *key* is in the dictionary, remove it and return its the
-      **first** value, else return *default*.
+      If *key* is in the dictionary, remove its **first** occurrence and
+      return the corresponding value, else return *default*.
 
       If *default* is not given and *key* is not in the dictionary, a
       :exc:`KeyError` is raised.
@@ -255,6 +323,13 @@ CIMultiDict
 
    The class is inherited from :class:`MultiDict`.
 
+   Keys are converted to :class:`istr`::
+
+      >>> dct = CIMultiDict([('Content-Type', 'text/html')])
+      >>> key = next(iter(dct))
+      >>> isinstance(key, istr), key
+      (True, 'Content-Type')
+
    .. seealso::
 
       :class:`CIMultiDictProxy` can be used to create a read-only view
@@ -278,6 +353,9 @@ MultiDictProxy
 
       Return number of items in multidict *d*.
 
+      Every item counts, so when a key repeats this is larger than
+      ``len(d.keys())``.
+
    .. method:: d[key]
 
       Return the **first** item of *d* with key *key*.
@@ -294,12 +372,23 @@ MultiDictProxy
 
    .. method:: iter(d)
 
-      Return an iterator over the keys of the dictionary.
+      Return an iterator over the keys of the dictionary, each key once.
       This is a shortcut for ``iter(d.keys())``.
+
+      .. versionchanged:: 7.1
+
+         A repeated key is yielded once, not once per item.
 
    .. method:: copy()
 
       Return a shallow copy of the underlying multidict.
+
+   .. method:: to_dict()
+
+      Return a :class:`dict` mapping each key to a list of all its
+      values, preserving insertion order.
+
+      .. versionadded:: 6.9
 
    .. method:: getone(key[, default])
 
@@ -331,7 +420,22 @@ MultiDictProxy
 
       Return a new view of the dictionary's keys.
 
-      View contains all keys, possibly with duplicates.
+      View contains each key once, as spelled in its first item, so it
+      agrees with ``d[key]``, which also returns the first item. Use
+      :meth:`items` to see every item::
+
+         >>> d = CIMultiDict([('X-Foo', '1'), ('x-foo', '2'), ('B', '3')])
+         >>> list(d.keys())
+         ['X-Foo', 'B']
+         >>> len(d.keys()), len(d)
+         (2, 3)
+         >>> list(d.items())
+         [('X-Foo', '1'), ('x-foo', '2'), ('B', '3')]
+
+      .. versionchanged:: 7.1
+
+         The view used to contain every item's key, so a repeated key
+         showed up once per item, under each item's spelling.
 
    .. method:: items()
 
@@ -354,7 +458,7 @@ CIMultiDictProxy
 
    Raises :exc:`TypeError` if *multidict* is not :class:`CIMultiDict` instance.
 
-   The class is inherited from :class:`MultiDict`.
+   The class is inherited from :class:`MultiDictProxy`.
 
 
 Version
@@ -384,10 +488,10 @@ istr
 lookups but uses case-folded (lower-cased) strings for the comparison internally.
 
 For more effective processing it should know if the *key* is already
-case-folded to skip the :meth:`~str.lower()` call.
+an :class:`istr` instance so it can skip the :meth:`~str.lower()` call.
 
 The performant code may create
-case-folded string keys explicitly hand, e.g::
+:class:`istr` keys explicitly by hand, e.g::
 
    >>> key = istr('Key')
    >>> key
@@ -398,13 +502,56 @@ case-folded string keys explicitly hand, e.g::
    >>> mdict[key]
    'value'
 
+``istr`` itself compares like a regular :class:`str`.
+``istr('Key') == 'key'`` is ``False``; case-insensitive matching is
+handled by :class:`CIMultiDict`, not by ``istr`` equality.
+
 For performance :class:`istr` strings should be created once and
 stored somewhere for the later usage, see :mod:`aiohttp:aiohttp.hdrs` for example.
+
+How much that is worth, as instruction counts on CPython 3.14 measured
+the way :ref:`benchmarking-reference` describes. ``d[key]`` and
+``d[key] = v`` run against a :class:`CIMultiDict` of 200 already
+lower-case keys; ``d.add()`` builds that mapping from empty. Its row
+reports the average cost per insertion across those 200 insertions:
+
+.. list-table:: :class:`CIMultiDict` keyed by ``str`` versus by :class:`istr`
+   :header-rows: 1
+   :widths: 28 14 14 14 14 16
+
+   * - Operation
+     - GIL, ``str``
+     - GIL, :class:`istr`
+     - Free-threaded, ``str``
+     - Free-threaded, :class:`istr`
+     - Saved
+   * - ``d[key]``
+     - 238
+     - 151
+     - 378
+     - 292
+     - 23% to 36%
+   * - ``d[key] = v``
+     - 422
+     - 336
+     - 602
+     - 516
+     - 14% to 21%
+   * - ``d.add(key, v)``
+     - 765
+     - 679
+     - 939
+     - 856
+     - 9% to 11%
+
+A key that is not already lower case saves more again: a :class:`str`
+key then has to be copied into a lower-cased string, and that copy has
+no cached hash, so every operation also hashes it afresh.
 
 .. class:: istr(object='')
            istr(bytes_or_buffer[, encoding[, errors]])
 
-      Create a new **case-folded** string object from the given
+      Create a new :class:`istr` string from the given
       *object*. If *encoding* or *errors* are specified, then the
       object must expose a data buffer that will be decoded using the
       given encoding and error handler.
@@ -416,17 +563,26 @@ stored somewhere for the later usage, see :mod:`aiohttp:aiohttp.hdrs` for exampl
 
       *errors* defaults to ``'strict'``.
 
+      The original casing is preserved. :class:`CIMultiDict` keeps a
+      lower-cased identity internally for lookups.
+
       The class is inherited from :class:`str` and has all regular
-      string methods.
+      string methods. The class is final and cannot be subclassed.
 
 .. versionchanged:: 2.0
 
    ``upstr()`` is a deprecated alias for :class:`istr`.
 
+.. versionchanged:: 7.1.0
+
+   Accessing ``upstr`` emits :exc:`DeprecationWarning`, and it is no
+   longer listed in ``multidict.__all__``.
+
 .. versionchanged:: 3.7
 
-   :class:`istr` doesn't title-case its argument anymore but uses
-   internal lower-cased data for fast case-insensitive comparison.
+   :class:`istr` no longer title-cases its argument. The original
+   casing is kept; :class:`CIMultiDict` uses an internal lower-cased
+   identity for case-insensitive lookups.
 
 
 Abstract Base Classes

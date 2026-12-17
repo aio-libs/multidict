@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 #
 # multidict documentation build configuration file, created by
 # sphinx-quickstart on Wed Mar  5 12:35:35 2014.
@@ -368,7 +367,11 @@ texinfo_documents = [
 
 # -- Strictness options --------------------------------------------------
 nitpicky = True
-nitpick_ignore: list[str] = []
+nitpick_ignore: list[tuple[str, str]] = [
+    # `uint64_t` isn't a fundamental type Sphinx's C domain knows about,
+    # and multidict doesn't declare it itself -- it comes from <stdint.h>.
+    ("c:identifier", "uint64_t"),
+]
 
 # -- Options for towncrier_draft extension -----------------------------------
 
@@ -382,7 +385,7 @@ def _replace_missing_aiohttp_hdrs_reference(
     env: BuildEnvironment,
     node: pending_xref,
     contnode: literal,
-) -> "reference | None":
+) -> reference | None:
     if (node.get("refdomain"), node.get("reftype")) != ("py", "mod"):
         return None
 

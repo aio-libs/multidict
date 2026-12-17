@@ -1,8 +1,7 @@
 import functools
 import textwrap
 
-import perf
-
+import pyperf
 
 IMPLEMENTATIONS = {
     "c": """\
@@ -33,10 +32,7 @@ istr(val)
 
 
 def benchmark_name(name, ctx, prefix=None, use_prefix=False):
-    if use_prefix:
-        return "%s%s" % (prefix % ctx, name)
-
-    return name
+    return f"{prefix % ctx}{name}" if use_prefix else name
 
 
 def add_impl_option(cmd, args):
@@ -45,7 +41,7 @@ def add_impl_option(cmd, args):
 
 
 if __name__ == "__main__":
-    runner = perf.Runner(add_cmdline_args=add_impl_option)
+    runner = pyperf.Runner(add_cmdline_args=add_impl_option)
 
     parser = runner.argparser
     parser.description = "Allows to measure performance of istr implementations"

@@ -1,14 +1,15 @@
 """codspeed benchmarks for multidict views."""
 
-from typing import Type
-
+import pytest
 from pytest_codspeed import BenchmarkFixture
 
 from multidict import MultiDict
 
+pytestmark = pytest.mark.benchmark_shard_2
+
 
 def test_keys_view_equals(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
@@ -19,18 +20,19 @@ def test_keys_view_equals(
 
 
 def test_keys_view_not_equals(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(20, 120)})
 
     @benchmark
     def _run() -> None:
-        assert md1.keys() != md2.keys()
+        for _ in range(100):
+            assert md1.keys() != md2.keys()
 
 
 def test_keys_view_more(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     s = {str(i) for i in range(50)}
@@ -41,7 +43,7 @@ def test_keys_view_more(
 
 
 def test_keys_view_more_or_equal(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     s = {str(i) for i in range(100)}
@@ -52,7 +54,7 @@ def test_keys_view_more_or_equal(
 
 
 def test_keys_view_less(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     s = {str(i) for i in range(150)}
@@ -63,7 +65,7 @@ def test_keys_view_less(
 
 
 def test_keys_view_less_or_equal(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     s = {str(i) for i in range(100)}
@@ -74,7 +76,7 @@ def test_keys_view_less_or_equal(
 
 
 def test_keys_view_and(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(50, 150)})
@@ -85,7 +87,7 @@ def test_keys_view_and(
 
 
 def test_keys_view_or(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(50, 150)})
@@ -96,7 +98,7 @@ def test_keys_view_or(
 
 
 def test_keys_view_sub(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(50, 150)})
@@ -107,7 +109,7 @@ def test_keys_view_sub(
 
 
 def test_keys_view_xor(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(50, 150)})
@@ -118,7 +120,7 @@ def test_keys_view_xor(
 
 
 def test_keys_view_is_disjoint(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100, 200)})
@@ -129,17 +131,18 @@ def test_keys_view_is_disjoint(
 
 
 def test_keys_view_repr(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
 
     @benchmark
     def _run() -> None:
-        repr(md.keys())
+        for _ in range(100):
+            repr(md.keys())
 
 
 def test_items_view_equals(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
@@ -150,18 +153,19 @@ def test_items_view_equals(
 
 
 def test_items_view_not_equals(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(20, 120)})
 
     @benchmark
     def _run() -> None:
-        assert md1.items() != md2.items()
+        for _ in range(100):
+            assert md1.items() != md2.items()
 
 
 def test_items_view_more(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     s = {(str(i), str(i)) for i in range(50)}
@@ -172,7 +176,7 @@ def test_items_view_more(
 
 
 def test_items_view_more_or_equal(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     s = {(str(i), str(i)) for i in range(100)}
@@ -183,7 +187,7 @@ def test_items_view_more_or_equal(
 
 
 def test_items_view_less(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     s = {(str(i), str(i)) for i in range(150)}
@@ -194,7 +198,7 @@ def test_items_view_less(
 
 
 def test_items_view_less_or_equal(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     s = {(str(i), str(i)) for i in range(100)}
@@ -205,7 +209,7 @@ def test_items_view_less_or_equal(
 
 
 def test_items_view_and(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(50, 150)})
@@ -216,7 +220,7 @@ def test_items_view_and(
 
 
 def test_items_view_or(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(50, 150)})
@@ -227,7 +231,7 @@ def test_items_view_or(
 
 
 def test_items_view_sub(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(50, 150)})
@@ -238,7 +242,7 @@ def test_items_view_sub(
 
 
 def test_items_view_xor(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(50, 150)})
@@ -249,7 +253,7 @@ def test_items_view_xor(
 
 
 def test_items_view_is_disjoint(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md1: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
     md2: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100, 200)})
@@ -260,20 +264,34 @@ def test_items_view_is_disjoint(
 
 
 def test_items_view_repr(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
 
     @benchmark
     def _run() -> None:
-        repr(md.items())
+        for _ in range(100):
+            repr(md.items())
 
 
 def test_values_view_repr(
-    benchmark: BenchmarkFixture, any_multidict_class: Type[MultiDict[str]]
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:
     md: MultiDict[str] = any_multidict_class({str(i): str(i) for i in range(100)})
 
     @benchmark
     def _run() -> None:
-        repr(md.values())
+        for _ in range(100):
+            repr(md.values())
+
+
+def test_items_view_contains_with_duplicates(
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
+) -> None:
+    md: MultiDict[str] = any_multidict_class((str(i % 50), str(i)) for i in range(150))
+    items = [(str(i % 50), str(i)) for i in range(100, 150)]
+
+    @benchmark
+    def _run() -> None:
+        for item in items:
+            assert item in md.items()

@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import argparse
 import pickle
+import sysconfig
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from importlib import import_module
 from types import ModuleType
-from typing import Callable, Type, Union
 
 import pytest
 from pytest_harvest import saved_fixture
@@ -21,6 +22,30 @@ from multidict import (
 )
 
 C_EXT_MARK = pytest.mark.c_extension
+PURE_PYTHON_MARK = pytest.mark.pure_python
+GIL_BUILD_MARK = pytest.mark.gil_build
+
+FT_BUILD = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+
+try:
+    from hypothesis import HealthCheck, settings
+except ImportError:
+    # Not installed (e.g. PyPy, where a pinned hypothesis release may have
+    # no wheel and can't be built from source): the hypothesis-marked tests
+    # each skip themselves via `pytest.importorskip("hypothesis")`, so
+    # there's nothing to configure here.
+    pass
+else:
+    # The C-extension and pure-Python legs run the same properties at very
+    # different speeds, and the threaded fuzz tests spawn real OS threads,
+    # so a fixed per-example deadline is more likely to flake than to catch
+    # anything.
+    settings.register_profile(
+        "multidict",
+        deadline=None,
+        suppress_health_check=[HealthCheck.too_slow],
+    )
+    settings.load_profile("multidict")
 
 
 @dataclass(frozen=True)
@@ -61,7 +86,10 @@ class MultidictImplementation:
             MultidictImplementation(is_pure_python=False),
             marks=C_EXT_MARK,
         ),
-        MultidictImplementation(is_pure_python=True),
+        pytest.param(
+            MultidictImplementation(is_pure_python=True),
+            marks=PURE_PYTHON_MARK,
+        ),
     ),
     ids=str,
 )
@@ -92,7 +120,7 @@ def any_multidict_class_name(request: pytest.FixtureRequest) -> str:
 def any_multidict_class(
     any_multidict_class_name: str,
     multidict_module: ModuleType,
-) -> Type[MutableMultiMapping[str]]:
+) -> type[MutableMultiMapping[str]]:
     """Return a class object of a mutable multidict implementation."""
     return getattr(multidict_module, any_multidict_class_name)  # type: ignore[no-any-return]
 
@@ -100,7 +128,7 @@ def any_multidict_class(
 @pytest.fixture(scope="session")
 def case_sensitive_multidict_class(
     multidict_module: ModuleType,
-) -> Type[MultiDict[str]]:
+) -> type[MultiDict[str]]:
     """Return a case-sensitive mutable multidict class."""
     return multidict_module.MultiDict  # type: ignore[no-any-return]
 
@@ -108,13 +136,13 @@ def case_sensitive_multidict_class(
 @pytest.fixture(scope="session")
 def case_insensitive_multidict_class(
     multidict_module: ModuleType,
-) -> Type[CIMultiDict[str]]:
+) -> type[CIMultiDict[str]]:
     """Return a case-insensitive mutable multidict class."""
     return multidict_module.CIMultiDict  # type: ignore[no-any-return]
 
 
 @pytest.fixture(scope="session")
-def case_insensitive_str_class(multidict_module: ModuleType) -> Type[str]:
+def case_insensitive_str_class(multidict_module: ModuleType) -> type[str]:
     """Return a case-insensitive string class."""
     return multidict_module.istr  # type: ignore[no-any-return]
 
@@ -129,7 +157,7 @@ def any_multidict_proxy_class_name(any_multidict_class_name: str) -> str:
 def any_multidict_proxy_class(
     any_multidict_proxy_class_name: str,
     multidict_module: ModuleType,
-) -> Type[MultiMapping[str]]:
+) -> type[MultiMapping[str]]:
     """Return an immutable multidict implementation class object."""
     return getattr(multidict_module, any_multidict_proxy_class_name)  # type: ignore[no-any-return]
 
@@ -137,7 +165,7 @@ def any_multidict_proxy_class(
 @pytest.fixture(scope="session")
 def case_sensitive_multidict_proxy_class(
     multidict_module: ModuleType,
-) -> Type[MutableMultiMapping[str]]:
+) -> type[MutableMultiMapping[str]]:
     """Return a case-sensitive immutable multidict class."""
     return multidict_module.MultiDictProxy  # type: ignore[no-any-return]
 
@@ -145,7 +173,7 @@ def case_sensitive_multidict_proxy_class(
 @pytest.fixture(scope="session")
 def case_insensitive_multidict_proxy_class(
     multidict_module: ModuleType,
-) -> Type[MutableMultiMapping[str]]:
+) -> type[MutableMultiMapping[str]]:
     """Return a case-insensitive immutable multidict class."""
     return multidict_module.CIMultiDictProxy  # type: ignore[no-any-return]
 
@@ -153,7 +181,7 @@ def case_insensitive_multidict_proxy_class(
 @pytest.fixture(scope="session")
 def multidict_getversion_callable(
     multidict_module: ModuleType,
-) -> Callable[[Union[MultiDict[object], MultiDictProxy[object]]], int]:
+) -> Callable[[MultiDict[object] | MultiDictProxy[object]], int]:
     """Return a ``getversion()`` function for current implementation."""
     return multidict_module.getversion  # type: ignore[no-any-return]
 
@@ -211,6 +239,10 @@ def pytest_collection_modifyitems(
     items: list[pytest.Item],
 ) -> None:
     """Deselect tests against C-extensions when requested via CLI."""
+    if not FT_BUILD:
+        for item in items:
+            item.add_marker(GIL_BUILD_MARK)
+
     test_c_extensions = config.getoption("--c-extensions") is True
 
     if test_c_extensions:
@@ -230,8 +262,32 @@ def pytest_collection_modifyitems(
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Declare the C-extension marker in config."""
+    """Declare the implementation markers in config."""
     config.addinivalue_line(
         "markers",
         f"{C_EXT_MARK.name}: tests running against the C-extension implementation.",
     )
+    config.addinivalue_line(
+        "markers",
+        f"{PURE_PYTHON_MARK.name}: tests running against the pure-Python implementation.",
+    )
+    config.addinivalue_line(
+        "markers",
+        f"{GIL_BUILD_MARK.name}: every test, when running on a GIL build.",
+    )
+
+
+@pytest.fixture(autouse=True)
+def interpreter_build() -> str:
+    return "ft" if FT_BUILD else "gil"
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    if FT_BUILD and "benchmark" in metafunc.fixturenames:
+        # CodSpeed keys a result by node ID alone, so FT benchmark IDs must
+        # differ from GIL ones; GIL IDs stay unchanged to keep their history.
+        metafunc.parametrize("interpreter_build", ["ft"])
+    if "pickle_protocol" in metafunc.fixturenames:
+        metafunc.parametrize(
+            "pickle_protocol", list(range(pickle.HIGHEST_PROTOCOL + 1)), scope="session"
+        )

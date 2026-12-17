@@ -5,106 +5,106 @@
 extern "C" {
 #endif
 
+#include "../multidict_capi_struct.h"
+#include "htkeys.h"
+
 /* State of the _multidict module */
 typedef struct {
-    PyTypeObject *IStrType;
+    /* The module owning this state, borrowed. Anything caching `state`
+       holds a strong reference to it: type_clear() drops the type's
+       module reference, so the type is no longer enough to keep the
+       state alive. */
+    PyObject* mod;
 
-    PyTypeObject *MultiDictType;
-    PyTypeObject *CIMultiDictType;
-    PyTypeObject *MultiDictProxyType;
-    PyTypeObject *CIMultiDictProxyType;
+    PyTypeObject* IStrType;
 
-    PyTypeObject *KeysViewType;
-    PyTypeObject *ItemsViewType;
-    PyTypeObject *ValuesViewType;
+    PyTypeObject* MultiDictType;
+    PyTypeObject* CIMultiDictType;
+    PyTypeObject* MultiDictProxyType;
+    PyTypeObject* CIMultiDictProxyType;
 
-    PyTypeObject *KeysIterType;
-    PyTypeObject *ItemsIterType;
-    PyTypeObject *ValuesIterType;
+    PyTypeObject* KeysViewType;
+    PyTypeObject* ItemsViewType;
+    PyTypeObject* ValuesViewType;
 
-    PyObject *str_canonical;
-    PyObject *str_lower;
-    PyObject *str_name;
+    PyTypeObject* KeysIterType;
+    PyTypeObject* ItemsIterType;
+    PyTypeObject* ValuesIterType;
 
+    PyObject* str_canonical;
+    PyObject* str_lower;
+    PyObject* str_name;
+    PyObject* str_items;
+    PyObject* str_keys;
+
+    // Parameter names, interned so parse2() can match kwnames by identity.
+    PyObject* str_key;
+    PyObject* str_default;
+    PyObject* str_value;
+
+    // Equality with a Mapping: isinstance() target, and the method and
+    // default the pure-Python other.get(key, sentinel) lookup uses.
+    PyObject* mapping_abc;
+    PyObject* str_get;
+    PyObject* sentinel;
+
+    // Comparison of a keys or items view: isinstance() target, as in the
+    // pure-Python views, which inherit the rich comparisons of
+    // collections.abc.Set.
+    PyObject* set_abc;
+
+    // The implicit default of setdefault(), kept so the common call does
+    // not build one per invocation.
+    PyObject* none;
+
+#ifndef Py_GIL_DISABLED
     uint64_t global_version;
+#endif
+
+    /* Watcher slots, indexed by the id MultiDict_AddWatcher() hands out.
+       Per-interpreter, like CPython's, since module state is. A NULL
+       callback is a free slot, and also what a watch bit left behind by
+       MultiDict_ClearWatcher() resolves to. */
+    MultiDict_WatchCallback watchers[MULTIDICT_MAX_WATCHERS];
+    void* watcher_data[MULTIDICT_MAX_WATCHERS];
+    /* Bumped by every MultiDict_ClearWatcher(), so a watch bit attached
+       under an earlier registration of the same ID no longer matches once
+       AddWatcher() hands the ID out again. */
+    uint64_t watcher_generation[MULTIDICT_MAX_WATCHERS];
+#ifdef Py_GIL_DISABLED
+    // serializes AddWatcher() and ClearWatcher(); delivery reads lock-free
+    PyMutex watcher_mutex;
+#endif
+
+    /* Nothing pooled here holds a reference, so module_traverse() has
+       nothing to visit; all of them are drained by module_clear().
+
+       One pool serves all three view types and one all three iterator
+       types: within a family the types differ only in their methods,
+       so a shell fits any of them. */
+    pool_t htkeys_pools[HTKEYS_POOLS];
+    pool_t view_pool;
+    pool_t iter_pool;
+    pool_t md_pool;
+    pool_t proxy_pool;
 } mod_state;
 
-static inline mod_state *
-get_mod_state(PyObject *mod)
+static mod_state*
+get_mod_state(PyObject* mod)
 {
-    mod_state *state = (mod_state *)PyModule_GetState(mod);
+    mod_state* state = (mod_state*)PyModule_GetState(mod);
     assert(state != NULL);
     return state;
 }
-
-static inline mod_state *
-get_mod_state_by_cls(PyTypeObject *cls)
-{
-    mod_state *state = (mod_state *)PyType_GetModuleState(cls);
-    assert(state != NULL);
-    return state;
-}
-
-#if PY_VERSION_HEX < 0x030b0000
-PyObject *
-PyType_GetModuleByDef(PyTypeObject *tp, PyModuleDef *def)
-{
-    PyModuleDef *mod_def;
-    if (!PyType_HasFeature(tp, Py_TPFLAGS_HEAPTYPE)) {
-        goto err;
-    }
-    PyObject *mod = NULL;
-
-    mod = PyType_GetModule(tp);
-    if (mod == NULL) {
-        PyErr_Clear();
-    } else {
-        mod_def = PyModule_GetDef(mod);
-        if (mod_def == def) {
-            return mod;
-        }
-    }
-
-    PyObject *mro = tp->tp_mro;
-    assert(mro != NULL);
-    assert(PyTuple_Check(mro));
-    assert(PyTuple_GET_SIZE(mro) >= 1);
-    assert(PyTuple_GET_ITEM(mro, 0) == (PyObject *)tp);
-
-    Py_ssize_t n = PyTuple_GET_SIZE(mro);
-    for (Py_ssize_t i = 1; i < n; i++) {
-        PyObject *super = PyTuple_GET_ITEM(mro, i);
-        if (!PyType_HasFeature((PyTypeObject *)super, Py_TPFLAGS_HEAPTYPE)) {
-            continue;
-        }
-        mod = PyType_GetModule((PyTypeObject *)super);
-        if (mod == NULL) {
-            PyErr_Clear();
-        } else {
-            mod_def = PyModule_GetDef(mod);
-            if (mod_def == def) {
-                return mod;
-            }
-        }
-    }
-
-err:
-    PyErr_Format(
-        PyExc_TypeError,
-        "PyType_GetModuleByDef: No superclass of '%s' has the given module",
-        tp->tp_name);
-    return NULL;
-}
-#endif
 
 static PyModuleDef multidict_module;
 
-static inline int
-get_mod_state_by_def_checked(PyObject *self, mod_state **ret)
+static int
+get_mod_state_by_def_checked(PyObject* self, mod_state** ret)
 {
-    PyTypeObject *tp = Py_TYPE(self);
-    PyObject *mod = PyType_GetModuleByDef(tp, &multidict_module);
-    if (mod == NULL) {
+    PyTypeObject* tp = Py_TYPE(self);
+    PyObject* mod = PyType_GetModuleByDef(tp, &multidict_module);
+    if (UNLIKELY(mod == NULL)) {
         *ret = NULL;
         if (PyErr_ExceptionMatches(PyExc_TypeError)) {
             PyErr_Clear();
@@ -116,20 +116,42 @@ get_mod_state_by_def_checked(PyObject *self, mod_state **ret)
     return 1;
 }
 
-static inline mod_state *
-get_mod_state_by_def(PyObject *self)
+static mod_state*
+get_mod_state_by_def(PyObject* self)
 {
-    PyTypeObject *tp = Py_TYPE(self);
-    PyObject *mod = PyType_GetModuleByDef(tp, &multidict_module);
+    PyTypeObject* tp = Py_TYPE(self);
+    PyObject* mod = PyType_GetModuleByDef(tp, &multidict_module);
     assert(mod != NULL);
     return get_mod_state(mod);
 }
 
-static inline uint64_t
-NEXT_VERSION(mod_state *state)
-{
-    return ++state->global_version;
-}
+#define MultiDict_CheckExact(state, obj) Py_IS_TYPE(obj, state->MultiDictType)
+#define MultiDict_Check(state, obj)      \
+    (MultiDict_CheckExact(state, obj) || \
+     PyObject_TypeCheck(obj, state->MultiDictType))
+#define CIMultiDict_CheckExact(state, obj) \
+    Py_IS_TYPE(obj, state->CIMultiDictType)
+#define CIMultiDict_Check(state, obj)      \
+    (CIMultiDict_CheckExact(state, obj) || \
+     PyObject_TypeCheck(obj, state->CIMultiDictType))
+#define AnyMultiDict_Check(state, obj)     \
+    (MultiDict_CheckExact(state, obj) ||   \
+     CIMultiDict_CheckExact(state, obj) || \
+     PyObject_TypeCheck(obj, state->MultiDictType))
+#define MultiDictProxy_CheckExact(state, obj) \
+    Py_IS_TYPE(obj, state->MultiDictProxyType)
+#define MultiDictProxy_Check(state, obj)      \
+    (MultiDictProxy_CheckExact(state, obj) || \
+     PyObject_TypeCheck(obj, state->MultiDictProxyType))
+#define CIMultiDictProxy_CheckExact(state, obj) \
+    Py_IS_TYPE(obj, state->CIMultiDictProxyType)
+#define CIMultiDictProxy_Check(state, obj)      \
+    (CIMultiDictProxy_CheckExact(state, obj) || \
+     PyObject_TypeCheck(obj, state->CIMultiDictProxyType))
+#define AnyMultiDictProxy_Check(state, obj)     \
+    (MultiDictProxy_CheckExact(state, obj) ||   \
+     CIMultiDictProxy_CheckExact(state, obj) || \
+     PyObject_TypeCheck(obj, state->MultiDictProxyType))
 
 #ifdef __cplusplus
 }

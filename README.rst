@@ -59,10 +59,11 @@ Regular mutable (``MultiDict`` and ``CIMultiDict``) classes
 implement ``collections.abc.MutableMapping`` and allows them to change
 their own content.
 
-
 *Case insensitive* (``CIMultiDict`` and
 ``CIMultiDictProxy``) assume the *keys* are case
-insensitive, e.g.::
+insensitive, e.g.
+
+.. code-block:: python
 
    >>> dct = CIMultiDict(key='val')
    >>> 'Key' in dct
@@ -73,6 +74,16 @@ insensitive, e.g.::
 *Keys* should be ``str`` or ``istr`` instances.
 
 The library has optional C Extensions for speed.
+
+Both the C extension and the pure-Python fallback are optimized for
+free-threaded (no-GIL) Python as well as the regular GIL build, and their
+performance is in the same ballpark as the built-in ``dict``, typically
+within 20-30% for common operations, since ``dict`` itself benefits from
+per-version interpreter specializations that a third-party type cannot hook
+into. See the `benchmarks page
+<https://multidict.aio-libs.org/en/latest/benchmark.html>`_ for the full
+per-operation breakdown of the C extension on both builds, and the
+free-threading overhead figures for the pure-Python fallback.
 
 
 License
@@ -101,8 +112,12 @@ e.g.:
 
    $ MULTIDICT_NO_EXTENSIONS=1 pip install multidict
 
-Please note, the pure Python (uncompiled) version is about 20-50 times slower depending on
-the usage scenario!!!
+Please note, the pure Python (uncompiled) version is dramatically slower: the
+`pure-Python backend table
+<https://multidict.aio-libs.org/en/latest/benchmark.html#results>`_ measures
+it at about 40 times more instructions than the C extension, averaged over
+the measured operations. Unless the target platform genuinely cannot build the C
+extension, leave ``MULTIDICT_NO_EXTENSIONS`` unset and let it compile.
 
 For extension development, set the ``MULTIDICT_DEBUG_BUILD`` environment variable to compile
 the extensions in debug mode:

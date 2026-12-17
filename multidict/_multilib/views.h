@@ -5,196 +5,303 @@
 extern "C" {
 #endif
 
+#include "debug.h"
 #include "dict.h"
 #include "hashtable.h"
+#include "repr.h"
 #include "state.h"
+#include "unpack.h"
 
 typedef struct {
     PyObject_HEAD
-    MultiDictObject *md;
+    MultiDictObject* md;
 } _Multidict_ViewObject;
-
-#define Items_CheckExact(state, obj) Py_IS_TYPE(obj, state->ItemsViewType)
-#define Keys_CheckExact(state, obj) Py_IS_TYPE(obj, state->KeysViewType)
-#define Values_CheckExact(state, obj) Py_IS_TYPE(obj, state->ValuesViewType)
 
 /********** Base **********/
 
-static inline void
-_init_view(_Multidict_ViewObject *self, MultiDictObject *md)
+/* A pooled shell keeps the GC preheader it was allocated with, which
+   PyObject_GC_UnTrack() left in the untracked state, so only the object
+   header has to be put back the way PyObject_GC_New() leaves it. */
+static _Multidict_ViewObject*
+_multidict_view_alloc(MultiDictObject* md, PyTypeObject* tp)
 {
-    Py_INCREF(md);
-    self->md = md;
+    _Multidict_ViewObject* mv = pool_pop(&md->state->view_pool);
+    if (mv == NULL) {
+        return PyObject_GC_New(_Multidict_ViewObject, tp);
+    }
+    /* PyObject_Init() rather than setting the two fields by hand: it
+       also does the refcount-total bookkeeping a debug interpreter
+       expects of a newly live object. */
+    PyObject_Init((PyObject*)mv, tp);
+    return mv;
 }
 
-static inline void
-multidict_view_dealloc(_Multidict_ViewObject *self)
+/* Out of line: GCC otherwise copies it into all seven view getters. */
+NOINLINE static PyObject*
+_multidict_view_new(MultiDictObject* md, PyTypeObject* tp)
 {
+    _Multidict_ViewObject* mv = _multidict_view_alloc(md, tp);
+    if (UNLIKELY(mv == NULL)) {
+        return NULL;
+    }
+    mv->md = (MultiDictObject*)Py_NewRef(md);
+    PyObject_GC_Track(mv);
+    return (PyObject*)mv;
+}
+
+static void
+multidict_view_tp_dealloc(_Multidict_ViewObject* self)
+{
+    PyTypeObject* tp = Py_TYPE(self);
     PyObject_GC_UnTrack(self);
-    Py_XDECREF(self->md);
-    PyObject_GC_Del(self);
+    /* The pool is reached through md, so a view the GC already cleared
+       cannot be pooled; that only happens to one caught in a cycle. */
+    MultiDictObject* md = self->md;
+    bool pooled = md != NULL && pool_push(&md->state->view_pool, self);
+    Py_XDECREF(md);
+    if (!pooled) {
+        tp->tp_free(self);
+    }
+    Py_DECREF(tp);
 }
 
-static inline int
-multidict_view_traverse(_Multidict_ViewObject *self, visitproc visit,
-                        void *arg)
+static int
+multidict_view_tp_traverse(_Multidict_ViewObject* self, visitproc visit,
+                           void* arg)
 {
+    Py_VISIT(Py_TYPE(self));
     Py_VISIT(self->md);
     return 0;
 }
 
-static inline int
-multidict_view_clear(_Multidict_ViewObject *self)
+static int
+multidict_view_tp_clear(_Multidict_ViewObject* self)
 {
     Py_CLEAR(self->md);
     return 0;
 }
 
-static inline Py_ssize_t
-multidict_view_len(_Multidict_ViewObject *self)
+static Py_ssize_t
+multidict_view_sq_length(_Multidict_ViewObject* self)
 {
     return md_len(self->md);
 }
 
-static inline PyObject *
-multidict_view_richcompare(_Multidict_ViewObject *self, PyObject *other,
+/* Whether every item of `items` is in `container`: a bool, or NULL. */
+static PyObject*
+_view_all_in(PyObject* items, PyObject* container)
+{
+    PyObject* iter = PyObject_GetIter(items);
+    if (UNLIKELY(iter == NULL)) {
+        return NULL;
+    }
+    PyObject* item = NULL;
+    int st;
+    while ((st = PyIter_NextItem(iter, &item)) > 0) {
+        int tmp = PySequence_Contains(container, item);
+        Py_DECREF(item);
+        if (tmp <= 0) {
+            Py_DECREF(iter);
+            if (UNLIKELY(tmp < 0)) {
+                return NULL;
+            }
+            Py_RETURN_FALSE;
+        }
+    }
+    Py_DECREF(iter);
+    if (UNLIKELY(st < 0)) {
+        return NULL;
+    }
+    Py_RETURN_TRUE;
+}
+
+static PyObject*
+multidict_view_richcompare(_Multidict_ViewObject* self, PyObject* other,
                            int op)
 {
-    int tmp;
-    Py_ssize_t self_size = md_len(self->md);
+    // Like collections.abc.Set, which the pure-Python views inherit from,
+    // only compare with a set: a list or a tuple holding the same keys is
+    // not equal to the view. Sets and views skip the isinstance() check.
+    mod_state* state = self->md->state;
+    if (!PyAnySet_Check(other) && !PyDictViewSet_Check(other) &&
+        !Py_IS_TYPE(other, state->KeysViewType) &&
+        !Py_IS_TYPE(other, state->ItemsViewType)) {
+        int is_set = PyObject_IsInstance(other, state->set_abc);
+        if (UNLIKELY(is_set < 0)) {
+            return NULL;
+        }
+        if (!is_set) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+    }
+    // a keys view is shorter than its multidict when keys repeat
+    Py_ssize_t self_size = PyObject_Length((PyObject*)self);
+    if (UNLIKELY(self_size < 0)) {
+        return NULL;
+    }
     Py_ssize_t size = PyObject_Length(other);
-    if (size < 0) {
+    if (UNLIKELY(size < 0)) {
+        if (!PyErr_ExceptionMatches(PyExc_TypeError)) {
+            return NULL;  // propagate MemoryError / KeyboardInterrupt / etc.
+        }
         PyErr_Clear();
         Py_RETURN_NOTIMPLEMENTED;
     }
-    PyObject *iter = NULL;
-    PyObject *item = NULL;
+    // The sizes rule most answers out; the rest is a subset test.
+    bool sizes_fit;
+    PyObject* subset = (PyObject*)self;
+    PyObject* superset = other;
     switch (op) {
         case Py_LT:
-            if (self_size >= size) Py_RETURN_FALSE;
-            return multidict_view_richcompare(self, other, Py_LE);
+            sizes_fit = self_size < size;
+            break;
         case Py_LE:
-            if (self_size > size) {
-                Py_RETURN_FALSE;
-            }
-            iter = PyObject_GetIter((PyObject *)self);
-            if (iter == NULL) {
-                goto fail;
-            }
-            while ((item = PyIter_Next(iter))) {
-                tmp = PySequence_Contains(other, item);
-                if (tmp < 0) {
-                    goto fail;
-                }
-                Py_CLEAR(item);
-                if (tmp == 0) {
-                    Py_CLEAR(iter);
-                    Py_RETURN_FALSE;
-                }
-            }
-            Py_CLEAR(iter);
-            if (PyErr_Occurred()) {
-                goto fail;
-            }
-            Py_RETURN_TRUE;
+            sizes_fit = self_size <= size;
+            break;
         case Py_EQ:
-            if (self_size != size) Py_RETURN_FALSE;
-            return multidict_view_richcompare(self, other, Py_LE);
         case Py_NE:
-            item = multidict_view_richcompare(self, other, Py_EQ);
-            if (item == NULL) {
-                goto fail;
-            }
-            if (item == Py_True) {
-                Py_DECREF(item);
-                Py_RETURN_FALSE;
-            } else {
-                Py_DECREF(item);
-                Py_RETURN_TRUE;
-            }
+            sizes_fit = self_size == size;
+            break;
         case Py_GT:
-            if (self_size <= size) Py_RETURN_FALSE;
-            return multidict_view_richcompare(self, other, Py_GE);
+            sizes_fit = self_size > size;
+            subset = other;
+            superset = (PyObject*)self;
+            break;
         case Py_GE:
-            if (self_size < size) {
-                Py_RETURN_FALSE;
-            }
-            iter = PyObject_GetIter(other);
-            if (iter == NULL) {
-                goto fail;
-            }
-            while ((item = PyIter_Next(iter))) {
-                tmp = PySequence_Contains((PyObject *)self, item);
-                if (tmp < 0) {
-                    goto fail;
-                }
-                Py_CLEAR(item);
-                if (tmp == 0) {
-                    Py_CLEAR(iter);
-                    Py_RETURN_FALSE;
-                }
-            }
-            Py_CLEAR(iter);
-            if (PyErr_Occurred()) {
-                goto fail;
-            }
-            Py_RETURN_TRUE;
+            sizes_fit = self_size >= size;
+            subset = other;
+            superset = (PyObject*)self;
+            break;
+        default:
+            Py_UNREACHABLE();
     }
-fail:
-    Py_CLEAR(item);
-    Py_CLEAR(iter);
+    if (!sizes_fit) {
+        return PyBool_FromLong(op == Py_NE);
+    }
+    PyObject* ret = _view_all_in(subset, superset);
+    if (ret != NULL && op == Py_NE) {
+        bool equal = Py_IsTrue(ret);
+        Py_DECREF(ret);
+        return PyBool_FromLong(!equal);
+    }
+    return ret;
+}
+
+/* The answer of a set operator to an operand it cannot iterate over. */
+static PyObject*
+_type_error_to_notimplemented(void)
+{
+    if (PyErr_ExceptionMatches(PyExc_TypeError)) {
+        PyErr_Clear();
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     return NULL;
+}
+
+/* The set operators below are COLD on purpose. Compiled for size, they
+   leave GCC's inlining budget to the lookups and iterators: as plain
+   functions they cost FT builds 3% on `del d[key]` and on items iteration
+   (#1669). */
+
+/* `reflected` tells the view is the right operand. */
+typedef PyObject* (*view_binop)(_Multidict_ViewObject* self, PyObject* other,
+                                bool reflected);
+
+/* Runs `op` for whichever operand is an items view (`items`) or a keys
+   view, under its multidict's critical section if `lock`. */
+COLD static PyObject*
+_view_binop(PyObject* lft, PyObject* rht, bool items, bool lock, view_binop op)
+{
+    mod_state* state;
+    int tmp = get_mod_state_by_def_checked(lft, &state);
+    if (UNLIKELY(tmp < 0)) {
+        return NULL;
+    } else if (tmp == 0) {
+        tmp = get_mod_state_by_def_checked(rht, &state);
+        if (UNLIKELY(tmp < 0)) {
+            return NULL;
+        } else if (tmp == 0) {
+            Py_RETURN_NOTIMPLEMENTED;
+        }
+    }
+    assert(state != NULL);
+    PyTypeObject* tp = items ? state->ItemsViewType : state->KeysViewType;
+    _Multidict_ViewObject* self;
+    PyObject* other;
+    bool reflected;
+    if (Py_IS_TYPE(lft, tp)) {
+        self = (_Multidict_ViewObject*)lft;
+        other = rht;
+        reflected = false;
+    } else if (Py_IS_TYPE(rht, tp)) {
+        self = (_Multidict_ViewObject*)rht;
+        other = lft;
+        reflected = true;
+    } else {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
+    if (!lock) {
+        return op(self, other, reflected);
+    }
+    PyObject* ret;
+    Py_BEGIN_CRITICAL_SECTION(self->md);
+    ret = op(self, other, reflected);
+    Py_END_CRITICAL_SECTION();
+    return ret;
+}
+
+// Not locked: the operators it is built from take the lock themselves.
+COLD static PyObject*
+_view_xor(_Multidict_ViewObject* self, PyObject* other, bool reflected)
+{
+    (void)reflected;  // symmetric
+    PyObject* ret = NULL;
+    PyObject* tmp1 = NULL;
+    PyObject* tmp2 = NULL;
+    PyObject* rht = PySet_New(other);
+    if (UNLIKELY(rht == NULL)) {
+        return _type_error_to_notimplemented();
+    }
+    tmp1 = PyNumber_Subtract((PyObject*)self, rht);
+    if (UNLIKELY(tmp1 == NULL)) {
+        goto done;
+    }
+    tmp2 = PyNumber_Subtract(rht, (PyObject*)self);
+    if (UNLIKELY(tmp2 == NULL)) {
+        goto done;
+    }
+    ret = PyNumber_InPlaceOr(tmp1, tmp2);
+done:
+    Py_XDECREF(tmp1);
+    Py_XDECREF(tmp2);
+    Py_DECREF(rht);
+    return ret;
 }
 
 /********** Items **********/
 
-static inline PyObject *
-multidict_itemsview_new(MultiDictObject *md)
+static PyObject*
+multidict_itemsview_new(MultiDictObject* md)
 {
-    _Multidict_ViewObject *mv =
-        PyObject_GC_New(_Multidict_ViewObject, md->state->ItemsViewType);
-    if (mv == NULL) {
-        return NULL;
-    }
-
-    _init_view(mv, md);
-
-    PyObject_GC_Track(mv);
-    return (PyObject *)mv;
+    return _multidict_view_new(md, md->state->ItemsViewType);
 }
 
-static inline PyObject *
-multidict_itemsview_iter(_Multidict_ViewObject *self)
+static PyObject*
+multidict_itemsview_tp_iter(_Multidict_ViewObject* self)
 {
-    return multidict_items_iter_new(self->md);
+    return multidict_items_iter_new(self->md, 0);
 }
 
-static inline PyObject *
-multidict_itemsview_repr(_Multidict_ViewObject *self)
+static PyObject*
+multidict_itemsview_tp_repr(_Multidict_ViewObject* self)
 {
-    int tmp = Py_ReprEnter((PyObject *)self);
-    if (tmp < 0) {
-        return NULL;
-    }
-    if (tmp > 0) {
-        return PyUnicode_FromString("...");
-    }
-    PyObject *name =
-        PyObject_GetAttrString((PyObject *)Py_TYPE(self), "__name__");
-    if (name == NULL) {
-        Py_ReprLeave((PyObject *)self);
-        return NULL;
-    }
-    PyObject *ret = md_repr(self->md, name, true, true);
-    Py_ReprLeave((PyObject *)self);
-    Py_CLEAR(name);
-    return ret;
+    return md_repr(self->md, (PyObject*)self, true, true);
 }
 
-static inline int
-_multidict_itemsview_parse_item(_Multidict_ViewObject *self, PyObject *arg,
-                                PyObject **pidentity, PyObject **pkey,
-                                PyObject **pvalue)
+static int
+_multidict_itemsview_parse_item(_Multidict_ViewObject* self, PyObject* arg,
+                                PyObject** pidentity, PyObject** pkey,
+                                PyObject** pvalue)
 {
     assert(pidentity != NULL);
     if (!PyTuple_Check(arg)) {
@@ -206,7 +313,7 @@ _multidict_itemsview_parse_item(_Multidict_ViewObject *self, PyObject *arg,
         return 0;
     }
 
-    PyObject *key = Py_NewRef(PyTuple_GET_ITEM(arg, 0));
+    PyObject* key = Py_NewRef(PyTuple_GET_ITEM(arg, 0));
 
     if (pkey != NULL) {
         *pkey = Py_NewRef(key);
@@ -217,7 +324,7 @@ _multidict_itemsview_parse_item(_Multidict_ViewObject *self, PyObject *arg,
 
     *pidentity = md_calc_identity(self->md, key);
     Py_DECREF(key);
-    if (*pidentity == NULL) {
+    if (UNLIKELY(*pidentity == NULL)) {
         if (pkey != NULL) {
             Py_CLEAR(*pkey);
         }
@@ -234,11 +341,11 @@ _multidict_itemsview_parse_item(_Multidict_ViewObject *self, PyObject *arg,
     return 1;
 }
 
-static inline int
-_set_add(PyObject *set, PyObject *key, PyObject *value)
+static int
+_set_add(PyObject* set, PyObject* key, PyObject* value)
 {
-    PyObject *tpl = PyTuple_Pack(2, key, value);
-    if (tpl == NULL) {
+    PyObject* tpl = PyTuple_Pack(2, key, value);
+    if (UNLIKELY(tpl == NULL)) {
         return -1;
     }
     int tmp = PySet_Add(set, tpl);
@@ -246,812 +353,641 @@ _set_add(PyObject *set, PyObject *key, PyObject *value)
     return tmp;
 }
 
-static inline PyObject *
-multidict_itemsview_and1(_Multidict_ViewObject *self, PyObject *other)
+static int
+_multidict_collect_visit(void* user_data, PyObject* identity, Py_hash_t hash,
+                         PyObject* key, PyObject* value)
 {
-    PyObject *identity = NULL;
-    PyObject *key = NULL;
-    PyObject *key2 = NULL;
-    PyObject *value = NULL;
-    PyObject *value2 = NULL;
-    PyObject *arg = NULL;
-    PyObject *ret = NULL;
-    md_finder_t finder = {0};
-
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
+    (void)identity;
+    (void)hash;
+    PyObject* item;
+    if (key != NULL) {
+        item = PyTuple_Pack(2, key, value);
+        if (UNLIKELY(item == NULL)) {
+            return -1;
         }
-        goto fail;
-    }
-    ret = PySet_New(NULL);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((arg = PyIter_Next(iter))) {
-        int tmp = _multidict_itemsview_parse_item(
-            self, arg, &identity, &key, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            Py_CLEAR(arg);
-            continue;
-        }
-
-        if (md_init_finder(self->md, identity, &finder) < 0) {
-            assert(PyErr_Occurred());
-            goto fail;
-        }
-
-        while ((tmp = md_find_next(&finder, &key2, &value2)) > 0) {
-            tmp = PyObject_RichCompareBool(value, value2, Py_EQ);
-            if (tmp < 0) {
-                goto fail;
-            }
-            if (tmp > 0) {
-                if (_set_add(ret, key2, value2) < 0) {
-                    goto fail;
-                }
-            }
-            Py_CLEAR(key2);
-            Py_CLEAR(value2);
-        }
-        if (tmp < 0) {
-            goto fail;
-        }
-        md_finder_cleanup(&finder);
-        Py_CLEAR(arg);
-        Py_CLEAR(identity);
-        Py_CLEAR(key);
-        Py_CLEAR(value);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-    return ret;
-fail:
-    md_finder_cleanup(&finder);
-    Py_CLEAR(arg);
-    Py_CLEAR(identity);
-    Py_CLEAR(key);
-    Py_CLEAR(key2);
-    Py_CLEAR(value);
-    Py_CLEAR(value2);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    return NULL;
-}
-
-static inline PyObject *
-multidict_itemsview_and2(_Multidict_ViewObject *self, PyObject *other)
-{
-    PyObject *identity = NULL;
-    PyObject *key = NULL;
-    PyObject *value = NULL;
-    PyObject *value2 = NULL;
-    PyObject *arg = NULL;
-    PyObject *ret = NULL;
-    md_finder_t finder = {0};
-
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    ret = PySet_New(NULL);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((arg = PyIter_Next(iter))) {
-        int tmp = _multidict_itemsview_parse_item(
-            self, arg, &identity, &key, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            Py_CLEAR(arg);
-            continue;
-        }
-
-        if (md_init_finder(self->md, identity, &finder) < 0) {
-            assert(PyErr_Occurred());
-            goto fail;
-        }
-
-        while ((tmp = md_find_next(&finder, NULL, &value2)) > 0) {
-            tmp = PyObject_RichCompareBool(value, value2, Py_EQ);
-            if (tmp < 0) {
-                goto fail;
-            }
-            if (tmp > 0) {
-                if (_set_add(ret, key, value2) < 0) {
-                    goto fail;
-                }
-            }
-            Py_CLEAR(value2);
-        }
-        if (tmp < 0) {
-            goto fail;
-        }
-        md_finder_cleanup(&finder);
-        Py_CLEAR(arg);
-        Py_CLEAR(identity);
-        Py_CLEAR(key);
-        Py_CLEAR(value);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-    return ret;
-fail:
-    md_finder_cleanup(&finder);
-    Py_CLEAR(arg);
-    Py_CLEAR(identity);
-    Py_CLEAR(key);
-    Py_CLEAR(value);
-    Py_CLEAR(value2);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    return NULL;
-}
-
-static inline PyObject *
-multidict_itemsview_and(PyObject *lft, PyObject *rht)
-{
-    mod_state *state;
-    int tmp = get_mod_state_by_def_checked(lft, &state);
-    if (tmp < 0) {
-        return NULL;
-    } else if (tmp == 0) {
-        tmp = get_mod_state_by_def_checked(rht, &state);
-        if (tmp < 0) {
-            return NULL;
-        } else if (tmp == 0) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-    assert(state != NULL);
-    if (Items_CheckExact(state, lft)) {
-        return multidict_itemsview_and1((_Multidict_ViewObject *)lft, rht);
-    } else if (Items_CheckExact(state, rht)) {
-        return multidict_itemsview_and2((_Multidict_ViewObject *)rht, lft);
-    }
-    Py_RETURN_NOTIMPLEMENTED;
-}
-
-static inline PyObject *
-multidict_itemsview_or1(_Multidict_ViewObject *self, PyObject *other)
-{
-    PyObject *identity = NULL;
-    PyObject *key = NULL;
-    PyObject *value = NULL;
-    PyObject *value2 = NULL;
-    PyObject *arg = NULL;
-    PyObject *ret = NULL;
-    md_finder_t finder = {0};
-
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    ret = PySet_New((PyObject *)self);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((arg = PyIter_Next(iter))) {
-        int tmp = _multidict_itemsview_parse_item(
-            self, arg, &identity, &key, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            if (PySet_Add(ret, arg) < 0) {
-                goto fail;
-            }
-            Py_CLEAR(arg);
-            continue;
-        }
-
-        if (md_init_finder(self->md, identity, &finder) < 0) {
-            assert(PyErr_Occurred());
-            goto fail;
-        }
-
-        while ((tmp = md_find_next(&finder, NULL, &value2)) > 0) {
-            tmp = PyObject_RichCompareBool(value, value2, Py_EQ);
-            if (tmp < 0) {
-                goto fail;
-            }
-            if (tmp > 0) {
-                Py_CLEAR(value2);
-                break;
-            }
-            Py_CLEAR(value2);
-        }
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            if (PySet_Add(ret, arg) < 0) {
-                goto fail;
-            }
-        }
-        md_finder_cleanup(&finder);
-        Py_CLEAR(arg);
-        Py_CLEAR(identity);
-        Py_CLEAR(key);
-        Py_CLEAR(value);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-    return ret;
-fail:
-    md_finder_cleanup(&finder);
-    Py_CLEAR(arg);
-    Py_CLEAR(identity);
-    Py_CLEAR(key);
-    Py_CLEAR(value);
-    Py_CLEAR(value2);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    return NULL;
-}
-
-static inline PyObject *
-multidict_itemsview_or2(_Multidict_ViewObject *self, PyObject *other)
-{
-    PyObject *identity = NULL;
-    PyObject *iter = NULL;
-    PyObject *key = NULL;
-    PyObject *value = NULL;
-    PyObject *arg = NULL;
-    PyObject *tmp_set = NULL;
-
-    md_pos_t pos;
-
-    PyObject *ret = PySet_New(other);
-    if (ret == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        goto fail;
-    }
-    tmp_set = PySet_New(NULL);
-    if (tmp_set == NULL) {
-        goto fail;
-    }
-    while ((arg = PyIter_Next(iter))) {
-        int tmp = _multidict_itemsview_parse_item(
-            self, arg, &identity, NULL, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp > 0) {
-            if (_set_add(tmp_set, identity, value) < 0) {
-                goto fail;
-            }
-        }
-        Py_CLEAR(arg);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-
-    md_init_pos(self->md, &pos);
-
-    while (true) {
-        int tmp = md_next(self->md, &pos, &identity, &key, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            break;
-        } else {
-            PyObject *tpl = PyTuple_Pack(2, identity, value);
-            if (tpl == NULL) {
-                goto fail;
-            }
-            tmp = PySet_Contains(tmp_set, tpl);
-            if (tmp < 0) {
-                goto fail;
-            }
-            if (tmp == 0) {
-                if (_set_add(ret, key, value) < 0) {
-                    goto fail;
-                }
-            }
-            Py_CLEAR(identity);
-            Py_CLEAR(key);
-            Py_CLEAR(value);
-        }
-    }
-    Py_CLEAR(tmp_set);
-    return ret;
-fail:
-    Py_CLEAR(arg);
-    Py_CLEAR(identity);
-    Py_CLEAR(key);
-    Py_CLEAR(value);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    Py_CLEAR(tmp_set);
-    return NULL;
-}
-
-static inline PyObject *
-multidict_itemsview_or(PyObject *lft, PyObject *rht)
-{
-    mod_state *state;
-    int tmp = get_mod_state_by_def_checked(lft, &state);
-    if (tmp < 0) {
-        return NULL;
-    } else if (tmp == 0) {
-        tmp = get_mod_state_by_def_checked(rht, &state);
-        if (tmp < 0) {
-            return NULL;
-        } else if (tmp == 0) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-    assert(state != NULL);
-    if (Items_CheckExact(state, lft)) {
-        return multidict_itemsview_or1((_Multidict_ViewObject *)lft, rht);
-    } else if (Items_CheckExact(state, rht)) {
-        return multidict_itemsview_or2((_Multidict_ViewObject *)rht, lft);
-    }
-    Py_RETURN_NOTIMPLEMENTED;
-}
-
-static inline PyObject *
-multidict_itemsview_sub1(_Multidict_ViewObject *self, PyObject *other)
-{
-    PyObject *arg = NULL;
-    PyObject *identity = NULL;
-    PyObject *key = NULL;
-    PyObject *value = NULL;
-    PyObject *ret = NULL;
-    PyObject *tmp_set = NULL;
-
-    md_pos_t pos;
-
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    ret = PySet_New(NULL);
-    if (ret == NULL) {
-        goto fail;
-    }
-    tmp_set = PySet_New(NULL);
-    if (tmp_set == NULL) {
-        goto fail;
-    }
-    while ((arg = PyIter_Next(iter))) {
-        int tmp = _multidict_itemsview_parse_item(
-            self, arg, &identity, NULL, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp > 0) {
-            if (_set_add(tmp_set, identity, value) < 0) {
-                goto fail;
-            }
-        }
-        Py_CLEAR(arg);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-
-    md_init_pos(self->md, &pos);
-
-    while (true) {
-        int tmp = md_next(self->md, &pos, &identity, &key, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            break;
-        } else {
-            PyObject *tpl = PyTuple_Pack(2, identity, value);
-            if (tpl == NULL) {
-                goto fail;
-            }
-            tmp = PySet_Contains(tmp_set, tpl);
-            if (tmp < 0) {
-                goto fail;
-            }
-            if (tmp == 0) {
-                if (_set_add(ret, key, value) < 0) {
-                    goto fail;
-                }
-            }
-            Py_CLEAR(identity);
-            Py_CLEAR(key);
-            Py_CLEAR(value);
-        }
-    }
-    Py_CLEAR(tmp_set);
-    return ret;
-fail:
-    Py_CLEAR(identity);
-    Py_CLEAR(key);
-    Py_CLEAR(value);
-    Py_CLEAR(ret);
-    Py_CLEAR(tmp_set);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    return NULL;
-}
-
-static inline PyObject *
-multidict_itemsview_sub2(_Multidict_ViewObject *self, PyObject *other)
-{
-    PyObject *arg = NULL;
-    PyObject *identity = NULL;
-    PyObject *key = NULL;
-    PyObject *value = NULL;
-    PyObject *value2 = NULL;
-    PyObject *ret = NULL;
-    PyObject *iter = PyObject_GetIter(other);
-    md_finder_t finder = {0};
-
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    ret = PySet_New(NULL);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((arg = PyIter_Next(iter))) {
-        int tmp = _multidict_itemsview_parse_item(
-            self, arg, &identity, NULL, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            if (PySet_Add(ret, arg) < 0) {
-                goto fail;
-            }
-            Py_CLEAR(arg);
-            continue;
-        }
-
-        if (md_init_finder(self->md, identity, &finder) < 0) {
-            assert(PyErr_Occurred());
-            goto fail;
-        }
-
-        while ((tmp = md_find_next(&finder, NULL, &value2)) > 0) {
-            tmp = PyObject_RichCompareBool(value, value2, Py_EQ);
-            if (tmp < 0) {
-                goto fail;
-            }
-            if (tmp > 0) {
-                Py_CLEAR(value2);
-                break;
-            }
-            Py_CLEAR(value2);
-        }
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            if (PySet_Add(ret, arg) < 0) {
-                goto fail;
-            }
-        }
-        md_finder_cleanup(&finder);
-        Py_CLEAR(arg);
-        Py_CLEAR(identity);
-        Py_CLEAR(key);
-        Py_CLEAR(value);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-    return ret;
-fail:
-    md_finder_cleanup(&finder);
-    Py_CLEAR(arg);
-    Py_CLEAR(identity);
-    Py_CLEAR(key);
-    Py_CLEAR(value);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    return NULL;
-}
-
-static inline PyObject *
-multidict_itemsview_sub(PyObject *lft, PyObject *rht)
-{
-    mod_state *state;
-    int tmp = get_mod_state_by_def_checked(lft, &state);
-    if (tmp < 0) {
-        return NULL;
-    } else if (tmp == 0) {
-        tmp = get_mod_state_by_def_checked(rht, &state);
-        if (tmp < 0) {
-            return NULL;
-        } else if (tmp == 0) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-    assert(state != NULL);
-    if (Items_CheckExact(state, lft)) {
-        return multidict_itemsview_sub1((_Multidict_ViewObject *)lft, rht);
-    } else if (Items_CheckExact(state, rht)) {
-        return multidict_itemsview_sub2((_Multidict_ViewObject *)rht, lft);
-    }
-    Py_RETURN_NOTIMPLEMENTED;
-}
-
-static inline PyObject *
-multidict_itemsview_xor(_Multidict_ViewObject *self, PyObject *other)
-{
-    mod_state *state;
-    int tmp = get_mod_state_by_def_checked((PyObject *)self, &state);
-    if (tmp < 0) {
-        return NULL;
-    } else if (tmp == 0) {
-        tmp = get_mod_state_by_def_checked(other, &state);
-        if (tmp < 0) {
-            return NULL;
-        } else if (tmp == 0) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-    assert(state != NULL);
-    if (!Items_CheckExact(state, self)) {
-        if (Items_CheckExact(state, other)) {
-            return multidict_itemsview_xor((_Multidict_ViewObject *)other,
-                                           (PyObject *)self);
-        } else {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-
-    PyObject *ret = NULL;
-    PyObject *tmp1 = NULL;
-    PyObject *tmp2 = NULL;
-    PyObject *rht = PySet_New(other);
-    if (rht == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    tmp1 = PyNumber_Subtract((PyObject *)self, rht);
-    if (tmp1 == NULL) {
-        goto fail;
-    }
-    tmp2 = PyNumber_Subtract(rht, (PyObject *)self);
-    if (tmp2 == NULL) {
-        goto fail;
-    }
-    ret = PyNumber_InPlaceOr(tmp1, tmp2);
-    if (ret == NULL) {
-        goto fail;
-    }
-    Py_CLEAR(tmp1);
-    Py_CLEAR(tmp2);
-    Py_CLEAR(rht);
-    return ret;
-fail:
-    Py_CLEAR(tmp1);
-    Py_CLEAR(tmp2);
-    Py_CLEAR(rht);
-    Py_CLEAR(ret);
-    return NULL;
-}
-
-static inline int
-multidict_itemsview_contains(_Multidict_ViewObject *self, PyObject *obj)
-{
-    PyObject *identity = NULL;
-    PyObject *key = NULL;
-    PyObject *value = NULL;
-    PyObject *value2 = NULL;
-    int tmp;
-    int ret = 0;
-    md_finder_t finder = {0};
-
-    if (PyTuple_CheckExact(obj)) {
-        if (PyTuple_GET_SIZE(obj) != 2) {
-            return 0;
-        }
-        key = Py_NewRef(PyTuple_GET_ITEM(obj, 0));
-        value = Py_NewRef(PyTuple_GET_ITEM(obj, 1));
-    } else if (PyList_CheckExact(obj)) {
-        if (PyList_GET_SIZE(obj) != 2) {
-            return 0;
-        }
-        key = Py_NewRef(PyList_GET_ITEM(obj, 0));
-        value = Py_NewRef(PyList_GET_ITEM(obj, 1));
     } else {
-        tmp = PyObject_Length(obj);
-        if (tmp < 0) {
-            PyErr_Clear();
-            return 0;
+        item = Py_NewRef(value);
+    }
+    int tmp = PyList_Append((PyObject*)user_data, item);
+    Py_DECREF(item);
+    return tmp < 0 ? -1 : 1;
+}
+
+/* Collect every (key, value) pair matching `identity` into a fresh list,
+   so that callers can run a custom __eq__ against it after the walk.
+
+   `with_keys` selects values (false) or (key, value) tuples (true). */
+static PyObject*
+_multidict_collect_matches(MultiDictObject* md, PyObject* identity,
+                           bool with_keys)
+{
+    PyObject* ret = PyList_New(0);
+    if (UNLIKELY(ret == NULL)) {
+        return NULL;
+    }
+    if (UNLIKELY(
+            md_walk(md, identity, with_keys, _multidict_collect_visit, ret) <
+            0)) {
+        Py_DECREF(ret);
+        return NULL;
+    }
+    return ret;
+}
+
+/* Whether md has `value` under `identity`: 1, 0, or -1 on error.
+
+   The matches are materialized before PyObject_RichCompareBool() runs: a
+   custom __eq__ on `value` could re-enter and mutate md mid-walk. */
+COLD static int
+_itemsview_has(MultiDictObject* md, PyObject* identity, PyObject* value)
+{
+    PyObject* matches = _multidict_collect_matches(md, identity, false);
+    if (UNLIKELY(matches == NULL)) {
+        return -1;
+    }
+    int ret = 0;
+    Py_ssize_t n = PyList_GET_SIZE(matches);
+    for (Py_ssize_t i = 0; i < n && ret == 0; i++) {
+        ret = PyObject_RichCompareBool(
+            PyList_GET_ITEM(matches, i), value, Py_EQ);
+    }
+    Py_DECREF(matches);
+    return ret;
+}
+
+/* `view & other` answers with the view's pairs, `other & view` with
+   other's items, as dict views do. */
+COLD static PyObject*
+_itemsview_and(_Multidict_ViewObject* self, PyObject* other, bool reflected)
+{
+    PyObject* identity = NULL;
+    PyObject* value = NULL;
+    PyObject* arg = NULL;
+    PyObject* ret = NULL;
+    PyObject* matches = NULL;
+    int st;
+
+    PyObject* iter = PyObject_GetIter(other);
+    if (UNLIKELY(iter == NULL)) {
+        return _type_error_to_notimplemented();
+    }
+    ret = PySet_New(NULL);
+    if (UNLIKELY(ret == NULL)) {
+        goto fail;
+    }
+    while ((st = PyIter_NextItem(iter, &arg)) > 0) {
+        int tmp = _multidict_itemsview_parse_item(
+            self, arg, &identity, NULL, &value);
+        if (UNLIKELY(tmp < 0)) {
+            goto fail;
+        } else if (tmp == 0) {
+            Py_DECREF(arg);
+            continue;
         }
-        if (tmp != 2) {
-            return 0;
+
+        // See _itemsview_has() on why the matches are materialized.
+        matches = _multidict_collect_matches(self->md, identity, !reflected);
+        if (UNLIKELY(matches == NULL)) {
+            goto fail;
         }
-        key = PySequence_GetItem(obj, 0);
-        if (key == NULL) {
+
+        Py_ssize_t n = PyList_GET_SIZE(matches);
+        for (Py_ssize_t i = 0; i < n; i++) {
+            PyObject* match = PyList_GET_ITEM(matches, i);  // borrowed
+            PyObject* value2 = reflected ? match : PyTuple_GET_ITEM(match, 1);
+            tmp = PyObject_RichCompareBool(value2, value, Py_EQ);
+            if (UNLIKELY(tmp < 0)) {
+                goto fail;
+            }
+            if (tmp == 0) {
+                continue;
+            }
+            if (reflected) {
+                if (UNLIKELY(PySet_Add(ret, arg) < 0)) {
+                    goto fail;
+                }
+                break;
+            }
+            PyObject* key2 = PyTuple_GET_ITEM(match, 0);
+            if (UNLIKELY(_set_add(ret, key2, value2) < 0)) {
+                goto fail;
+            }
+        }
+        Py_CLEAR(matches);
+        Py_DECREF(arg);
+        Py_CLEAR(identity);
+        Py_CLEAR(value);
+    }
+    if (UNLIKELY(st < 0)) {
+        goto fail;
+    }
+    Py_DECREF(iter);
+    return ret;
+fail:
+    Py_CLEAR(matches);
+    Py_CLEAR(arg);
+    Py_CLEAR(identity);
+    Py_CLEAR(value);
+    Py_CLEAR(iter);
+    Py_CLEAR(ret);
+    return NULL;
+}
+
+static PyObject*
+multidict_itemsview_nb_and(PyObject* lft, PyObject* rht)
+{
+    return _view_binop(lft, rht, true, true, _itemsview_and);
+}
+
+/* `|`, `-` and `^` compare as dict views do: the left operand's items go
+   into an index, so their __eq__() runs first, and the right operand's are
+   looked up in it, by hash. The result gets the left operand's items before
+   the right operand's, as a set built from the left operand does. */
+typedef struct _itemsview_setop {
+    PyObject* index;  // (identity, value) -> the left operand's item
+    PyObject* extra;  // the first item's address -> more under its lookup
+    PyObject* ret;
+    PyObject* matched;    // for `^`, which takes the right operand as a set
+    PyObject* unmatched;  // for `^`: what joins ret after the index's rest
+    bool pop;             // a found item leaves the index: `-` and `^`
+    bool add_unmatched;   // an item not found joins ret: `|` and `^`
+} itemsview_setop_t;
+
+static int
+_itemsview_index_add(itemsview_setop_t* st, PyObject* identity,
+                     PyObject* value, PyObject* item)
+{
+    PyObject* lookup = PyTuple_Pack(2, identity, value);
+    if (UNLIKELY(lookup == NULL)) {
+        return -1;
+    }
+    PyObject* first;
+    int tmp = PyDict_SetDefaultRef(st->index, lookup, item, &first);
+    Py_DECREF(lookup);
+    if (tmp > 0 && first != item && st->pop) {
+        if (st->extra == NULL) {
+            st->extra = PyDict_New();
+        }
+        PyObject* addr = PyLong_FromVoidPtr(first);
+        PyObject* items = NULL;
+        if (UNLIKELY(st->extra == NULL || addr == NULL) ||
+            UNLIKELY(PyDict_SetDefaultRef(st->extra, addr, Py_None, &items) <
+                     0)) {
+            tmp = -1;
+        } else if (items == Py_None) {
+            Py_DECREF(items);
+            items = PyList_New(0);
+            if (UNLIKELY(items == NULL) ||
+                UNLIKELY(PyDict_SetItem(st->extra, addr, items) < 0)) {
+                tmp = -1;
+            }
+        }
+        if (tmp >= 0) {
+            tmp = PyList_Append(items, item);
+        }
+        Py_XDECREF(items);
+        Py_XDECREF(addr);
+    }
+    Py_XDECREF(first);
+    if (tmp >= 0 && !st->pop) {
+        tmp = PySet_Add(st->ret, item);  // nothing leaves the index of `|`
+    }
+    return tmp < 0 ? -1 : 0;
+}
+
+static int
+_itemsview_add_unmatched(itemsview_setop_t* st, PyObject* item)
+{
+    if (st->unmatched != NULL) {
+        return PyList_Append(st->unmatched, item);
+    }
+    return PySet_Add(st->ret, item);
+}
+
+/* PyDict_Pop() of pythoncapi_compat clears a KeyError raised by __eq__(). */
+static int
+_itemsview_pop(PyObject* dict, PyObject* key, PyObject** result)
+{
+#if PY_VERSION_HEX >= 0x030d0000
+    return PyDict_Pop(dict, key, result);
+#else
+    PyObject* value = _PyDict_Pop(dict, key, dict);  // never its own value
+    *result = value == dict ? NULL : value;
+    if (value == dict) {
+        Py_DECREF(value);
+        return 0;
+    }
+    return value == NULL ? -1 : 1;
+#endif
+}
+
+/* Looks one item of the right operand up; `item` NULL builds the pair from
+   `key` and `value` if it has to join the result. */
+static int
+_itemsview_lookup(itemsview_setop_t* st, PyObject* identity, PyObject* key,
+                  PyObject* value, PyObject* item)
+{
+    PyObject* lookup = PyTuple_Pack(2, identity, value);
+    if (UNLIKELY(lookup == NULL)) {
+        return -1;
+    }
+    int found;
+    if (st->pop) {
+        PyObject* first;
+        found = _itemsview_pop(st->index, lookup, &first);
+        if (found > 0 && st->extra != NULL) {
+            PyObject* addr = PyLong_FromVoidPtr(first);
+            if (UNLIKELY(addr == NULL) ||
+                UNLIKELY(PyDict_Pop(st->extra, addr, NULL) < 0)) {
+                found = -1;
+            }
+            Py_XDECREF(addr);
+        }
+        Py_XDECREF(first);
+        if (st->unmatched != NULL) {
+            if (found > 0) {
+                found = PySet_Add(st->matched, lookup) < 0 ? -1 : 1;
+            } else if (found == 0) {
+                found = PySet_Contains(st->matched, lookup);
+            }
+        }
+    } else {
+        found = PyDict_Contains(st->index, lookup);
+    }
+    Py_DECREF(lookup);
+    if (found != 0 || !st->add_unmatched) {
+        return found < 0 ? -1 : 0;
+    }
+    if (item != NULL) {
+        return _itemsview_add_unmatched(st, item);
+    }
+    PyObject* pair = PyTuple_Pack(2, key, value);
+    if (UNLIKELY(pair == NULL)) {
+        return -1;
+    }
+    int ret = _itemsview_add_unmatched(st, pair);
+    Py_DECREF(pair);
+    return ret;
+}
+
+static int
+_itemsview_index_visit(void* user_data, PyObject* identity, Py_hash_t hash,
+                       PyObject* key, PyObject* value)
+{
+    (void)hash;
+    PyObject* pair = PyTuple_Pack(2, key, value);
+    if (UNLIKELY(pair == NULL)) {
+        return -1;
+    }
+    int tmp = _itemsview_index_add(
+        (itemsview_setop_t*)user_data, identity, value, pair);
+    Py_DECREF(pair);
+    return tmp < 0 ? -1 : 1;
+}
+
+static int
+_itemsview_lookup_visit(void* user_data, PyObject* identity, Py_hash_t hash,
+                        PyObject* key, PyObject* value)
+{
+    (void)hash;
+    itemsview_setop_t* st = (itemsview_setop_t*)user_data;
+    return _itemsview_lookup(st, identity, key, value, NULL) < 0 ? -1 : 1;
+}
+
+/* Indexes other's items if `reflected`, else looks them up. An item that is
+   not a pair matches nothing. */
+static int
+_itemsview_setop_other(_Multidict_ViewObject* self, PyObject* iter,
+                       itemsview_setop_t* st, bool reflected)
+{
+    PyObject* identity = NULL;
+    PyObject* value = NULL;
+    PyObject* arg = NULL;
+    int ret;
+
+    while ((ret = PyIter_NextItem(iter, &arg)) > 0) {
+        int tmp = _multidict_itemsview_parse_item(
+            self, arg, &identity, NULL, &value);
+        if (tmp == 0) {
+            if (reflected) {
+                tmp = PySet_Add(st->ret, arg);
+            } else if (st->add_unmatched) {
+                tmp = _itemsview_add_unmatched(st, arg);
+            }
+        } else if (tmp > 0) {
+            tmp = reflected
+                      ? _itemsview_index_add(st, identity, value, arg)
+                      : _itemsview_lookup(st, identity, NULL, value, arg);
+            Py_CLEAR(identity);
+            Py_CLEAR(value);
+        }
+        Py_CLEAR(arg);
+        if (UNLIKELY(tmp < 0)) {
             return -1;
         }
-        value = PySequence_GetItem(obj, 1);
-        if (value == NULL) {
+    }
+    return ret;
+}
+
+static int
+_itemsview_setop_rest(itemsview_setop_t* st)
+{
+    PyObject* item;
+    Py_ssize_t pos = 0;
+    while (PyDict_Next(st->index, &pos, NULL, &item)) {
+        if (UNLIKELY(PySet_Add(st->ret, item) < 0)) {
             return -1;
         }
+    }
+    if (st->extra == NULL) {
+        return 0;
+    }
+    pos = 0;
+    while (PyDict_Next(st->extra, &pos, NULL, &item)) {
+        Py_ssize_t n = PyList_GET_SIZE(item);
+        for (Py_ssize_t i = 0; i < n; i++) {
+            if (UNLIKELY(PySet_Add(st->ret, PyList_GET_ITEM(item, i)) < 0)) {
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* With `reflected`, other is the left operand and the view the right. */
+COLD static PyObject*
+_itemsview_setop(_Multidict_ViewObject* self, PyObject* other, bool reflected,
+                 bool pop, bool add_unmatched)
+{
+    PyObject* iter = PyObject_GetIter(other);
+    if (UNLIKELY(iter == NULL)) {
+        return _type_error_to_notimplemented();
+    }
+    bool xor = pop && add_unmatched;
+    itemsview_setop_t st = {PyDict_New(),
+                            NULL,
+                            PySet_New(NULL),
+                            xor? PySet_New(NULL) : NULL,
+                            xor? PyList_New(0) : NULL,
+                            pop,
+                            add_unmatched};
+    if (UNLIKELY(st.index == NULL || st.ret == NULL) ||
+        UNLIKELY(xor&&(st.matched == NULL || st.unmatched == NULL))) {
+        goto fail;
+    }
+    if (reflected) {
+        if (UNLIKELY(_itemsview_setop_other(self, iter, &st, true) < 0)) {
+            goto fail;
+        }
+    } else if (UNLIKELY(
+                   md_walk_all(self->md, true, _itemsview_index_visit, &st) <
+                   0)) {
+        goto fail;
+    }
+    if (reflected) {
+        if (UNLIKELY(md_walk_all(
+                         self->md, true, _itemsview_lookup_visit, &st) < 0)) {
+            goto fail;
+        }
+    } else if (UNLIKELY(_itemsview_setop_other(self, iter, &st, false) < 0)) {
+        goto fail;
+    }
+    if (pop && UNLIKELY(_itemsview_setop_rest(&st) < 0)) {
+        goto fail;
+    }
+    if (st.unmatched != NULL) {
+        Py_ssize_t n = PyList_GET_SIZE(st.unmatched);
+        for (Py_ssize_t i = 0; i < n; i++) {
+            if (UNLIKELY(PySet_Add(st.ret, PyList_GET_ITEM(st.unmatched, i)) <
+                         0)) {
+                goto fail;
+            }
+        }
+    }
+    Py_DECREF(iter);
+    Py_DECREF(st.index);
+    Py_XDECREF(st.extra);
+    Py_XDECREF(st.matched);
+    Py_XDECREF(st.unmatched);
+    return st.ret;
+fail:
+    Py_DECREF(iter);
+    Py_XDECREF(st.index);
+    Py_XDECREF(st.extra);
+    Py_XDECREF(st.matched);
+    Py_XDECREF(st.unmatched);
+    Py_XDECREF(st.ret);
+    return NULL;
+}
+
+static PyObject*
+_itemsview_or(_Multidict_ViewObject* self, PyObject* other, bool reflected)
+{
+    return _itemsview_setop(self, other, reflected, false, true);
+}
+
+static PyObject*
+multidict_itemsview_nb_or(PyObject* lft, PyObject* rht)
+{
+    return _view_binop(lft, rht, true, true, _itemsview_or);
+}
+
+static PyObject*
+_itemsview_sub(_Multidict_ViewObject* self, PyObject* other, bool reflected)
+{
+    return _itemsview_setop(self, other, reflected, true, false);
+}
+
+static PyObject*
+multidict_itemsview_nb_subtract(PyObject* lft, PyObject* rht)
+{
+    return _view_binop(lft, rht, true, true, _itemsview_sub);
+}
+
+/* As dict views do, other's items are deduplicated first. */
+static PyObject*
+_itemsview_xor(_Multidict_ViewObject* self, PyObject* other, bool reflected)
+{
+    PyObject* rht = PySet_New(other);
+    if (UNLIKELY(rht == NULL)) {
+        return _type_error_to_notimplemented();
+    }
+    PyObject* ret = _itemsview_setop(self, rht, reflected, true, true);
+    Py_DECREF(rht);
+    return ret;
+}
+
+static PyObject*
+multidict_itemsview_xor(PyObject* lft, PyObject* rht)
+{
+    return _view_binop(lft, rht, true, true, _itemsview_xor);
+}
+
+/* obj[i], read as Python's subscript reads it. */
+static PyObject*
+_itemsview_item_at(PyObject* obj, long i)
+{
+    PyObject* index = PyLong_FromLong(i);
+    if (UNLIKELY(index == NULL)) {
+        return NULL;
+    }
+    PyObject* ret = PyObject_GetItem(obj, index);
+    Py_DECREF(index);
+    return ret;
+}
+
+COLD static int
+_multidict_itemsview_contains_impl(_Multidict_ViewObject* self, PyObject* obj)
+{
+    PyObject* identity = NULL;
+    PyObject* key = NULL;
+    PyObject* value = NULL;
+    Py_ssize_t len;
+    int ret = 0;
+
+    switch (unpack_pair(obj, &key, &value, &len)) {
+        case UNPACK_OK:
+            break;
+        case UNPACK_LENGTH:
+            return 0;
+        case UNPACK_ERROR:
+            return -1;
+        case UNPACK_OTHER:
+            if (PyDict_Check(obj)) {
+                return 0;  // a dict is no pair, as for dict views
+            }
+            len = PyObject_Length(obj);
+            if (UNLIKELY(len < 0)) {
+                if (!PyErr_ExceptionMatches(PyExc_TypeError)) {
+                    // propagate MemoryError / KeyboardInterrupt / etc.
+                    return -1;
+                }
+                PyErr_Clear();
+                return 0;
+            }
+            if (len != 2) {
+                return 0;
+            }
+            key = _itemsview_item_at(obj, 0);
+            if (UNLIKELY(key == NULL)) {
+                return -1;
+            }
+            value = _itemsview_item_at(obj, 1);
+            if (UNLIKELY(value == NULL)) {
+                Py_DECREF(key);  // key is owned here; do not leak it
+                return -1;
+            }
+            break;
     }
 
     identity = md_calc_identity(self->md, key);
-    if (identity == NULL) {
-        PyErr_Clear();
-        ret = 0;
-        goto done;
-    }
-
-    if (md_init_finder(self->md, identity, &finder) < 0) {
-        assert(PyErr_Occurred());
-        ret = -1;
-        goto done;
-    }
-
-    while ((tmp = md_find_next(&finder, NULL, &value2)) > 0) {
-        tmp = PyObject_RichCompareBool(value, value2, Py_EQ);
-        Py_CLEAR(value2);
-        if (tmp < 0) {
-            ret = -1;
-            goto done;
+    if (UNLIKELY(identity == NULL)) {
+        if (!PyErr_ExceptionMatches(PyExc_TypeError)) {
+            ret = -1;  // propagate MemoryError / KeyboardInterrupt / etc.
+        } else {
+            PyErr_Clear();
         }
-        if (tmp > 0) {
-            ret = 1;
-            goto done;
-        }
+    } else {
+        ret = _itemsview_has(self->md, identity, value);
+        Py_DECREF(identity);
     }
-    if (tmp < 0) {
-        ret = -1;
-        goto done;
-    }
-
-done:
-    md_finder_cleanup(&finder);
-    Py_CLEAR(identity);
-    Py_CLEAR(key);
-    Py_CLEAR(value);
-    ASSERT_CONSISTENT(self->md, false);
+    Py_DECREF(key);
+    Py_DECREF(value);
+    ASSERT_CONSISTENT(self->md);
     return ret;
 }
 
-static inline PyObject *
-multidict_itemsview_isdisjoint(_Multidict_ViewObject *self, PyObject *other)
+static int
+multidict_itemsview_sq_contains(_Multidict_ViewObject* self, PyObject* obj)
 {
-    md_finder_t finder = {0};
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
+    int ret;
+    Py_BEGIN_CRITICAL_SECTION(self->md);
+    ret = _multidict_itemsview_contains_impl(self, obj);
+    Py_END_CRITICAL_SECTION();
+    return ret;
+}
+
+static PyObject*
+_multidict_itemsview_isdisjoint_impl(_Multidict_ViewObject* self,
+                                     PyObject* other)
+{
+    PyObject* iter = PyObject_GetIter(other);
+    if (UNLIKELY(iter == NULL)) {
         return NULL;
     }
-    PyObject *arg = NULL;
-    PyObject *identity = NULL;
-    PyObject *value = NULL;
-    PyObject *value2 = NULL;
+    PyObject* arg = NULL;
+    PyObject* identity = NULL;
+    PyObject* value = NULL;
+    int st;
+    int found = 0;
 
-    while ((arg = PyIter_Next(iter))) {
-        int tmp = _multidict_itemsview_parse_item(
+    while (found == 0 && (st = PyIter_NextItem(iter, &arg)) > 0) {
+        found = _multidict_itemsview_parse_item(
             self, arg, &identity, NULL, &value);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            Py_CLEAR(arg);
-            continue;
+        if (found > 0) {
+            found = _itemsview_has(self->md, identity, value);
+            Py_CLEAR(identity);
+            Py_CLEAR(value);
         }
-
-        if (md_init_finder(self->md, identity, &finder) < 0) {
-            assert(PyErr_Occurred());
-            goto fail;
-        }
-
-        while ((tmp = md_find_next(&finder, NULL, &value2)) > 0) {
-            tmp = PyObject_RichCompareBool(value, value2, Py_EQ);
-            Py_CLEAR(value2);
-            if (tmp < 0) {
-                goto fail;
-            }
-            if (tmp > 0) {
-                md_finder_cleanup(&finder);
-                Py_CLEAR(iter);
-                Py_CLEAR(arg);
-                Py_CLEAR(identity);
-                Py_CLEAR(value);
-                ASSERT_CONSISTENT(self->md, false);
-                Py_RETURN_FALSE;
-            }
-        }
-        if (tmp < 0) {
-            goto fail;
-        }
-        md_finder_cleanup(&finder);
-        Py_CLEAR(arg);
-        Py_CLEAR(identity);
-        Py_CLEAR(value);
+        Py_DECREF(arg);
     }
-    Py_CLEAR(iter);
-    if (PyErr_Occurred()) {
+    Py_DECREF(iter);
+    ASSERT_CONSISTENT(self->md);
+    if (UNLIKELY(found < 0 || st < 0)) {
         return NULL;
     }
-    ASSERT_CONSISTENT(self->md, false);
-    Py_RETURN_TRUE;
-fail:
-    md_finder_cleanup(&finder);
-    Py_CLEAR(iter);
-    Py_CLEAR(arg);
-    Py_CLEAR(identity);
-    Py_CLEAR(value);
-    Py_CLEAR(value2);
-    return NULL;
+    return PyBool_FromLong(found == 0);
+}
+
+COLD static PyObject*
+multidict_itemsview_isdisjoint(_Multidict_ViewObject* self, PyObject* other)
+{
+    PyObject* ret;
+    Py_BEGIN_CRITICAL_SECTION(self->md);
+    ret = _multidict_itemsview_isdisjoint_impl(self, other);
+    Py_END_CRITICAL_SECTION();
+    return ret;
 }
 
 PyDoc_STRVAR(itemsview_isdisjoint_doc,
              "Return True if two sets have a null intersection.");
+
+static PyObject*
+multidict_itemsview_reversed(_Multidict_ViewObject* self,
+                             PyObject* Py_UNUSED(ignored))
+{
+    return multidict_items_iter_new(self->md, 1);
+}
+
+PyDoc_STRVAR(view_reversed_doc, "Return a reverse iterator over the view.");
 
 static PyMethodDef multidict_itemsview_methods[] = {
     {"isdisjoint",
      (PyCFunction)multidict_itemsview_isdisjoint,
      METH_O,
      itemsview_isdisjoint_doc},
+    {"__reversed__",
+     (PyCFunction)multidict_itemsview_reversed,
+     METH_NOARGS,
+     view_reversed_doc},
     {NULL, NULL} /* sentinel */
 };
 
-static inline PyObject *
-multidict_view_forbidden_new(PyTypeObject *type, PyObject *args,
-                             PyObject *kwargs)
-{
-    PyErr_Format(PyExc_TypeError,
-                 "cannot create '%s' instances directly",
-                 type->tp_name);
-    return NULL;
-}
-
 static PyType_Slot multidict_itemsview_slots[] = {
-    {Py_tp_new, multidict_view_forbidden_new},
-    {Py_tp_dealloc, multidict_view_dealloc},
-    {Py_tp_repr, multidict_itemsview_repr},
+    {Py_tp_dealloc, multidict_view_tp_dealloc},
+    {Py_tp_repr, multidict_itemsview_tp_repr},
 
-    {Py_nb_subtract, multidict_itemsview_sub},
-    {Py_nb_and, multidict_itemsview_and},
+    {Py_nb_subtract, multidict_itemsview_nb_subtract},
+    {Py_nb_and, multidict_itemsview_nb_and},
     {Py_nb_xor, multidict_itemsview_xor},
-    {Py_nb_or, multidict_itemsview_or},
-    {Py_sq_length, multidict_view_len},
-    {Py_sq_contains, multidict_itemsview_contains},
+    {Py_nb_or, multidict_itemsview_nb_or},
+    {Py_sq_length, multidict_view_sq_length},
+    {Py_sq_contains, multidict_itemsview_sq_contains},
     {Py_tp_getattro, PyObject_GenericGetAttr},
-    {Py_tp_traverse, multidict_view_traverse},
-    {Py_tp_clear, multidict_view_clear},
+    {Py_tp_traverse, multidict_view_tp_traverse},
+    {Py_tp_clear, multidict_view_tp_clear},
     {Py_tp_richcompare, multidict_view_richcompare},
-    {Py_tp_iter, multidict_itemsview_iter},
+    {Py_tp_iter, multidict_itemsview_tp_iter},
     {Py_tp_methods, multidict_itemsview_methods},
     {0, NULL},
 };
@@ -1059,207 +995,139 @@ static PyType_Slot multidict_itemsview_slots[] = {
 static PyType_Spec multidict_itemsview_spec = {
     .name = "multidict._multidict._ItemsView",
     .basicsize = sizeof(_Multidict_ViewObject),
-    .flags = (Py_TPFLAGS_DEFAULT
-#if PY_VERSION_HEX >= 0x030a0000
-              | Py_TPFLAGS_IMMUTABLETYPE
-#endif
-              | Py_TPFLAGS_HAVE_GC),
+    .flags = (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE |
+              Py_TPFLAGS_DISALLOW_INSTANTIATION | Py_TPFLAGS_HAVE_GC),
     .slots = multidict_itemsview_slots,
 };
 
 /********** Keys **********/
 
-static inline PyObject *
-multidict_keysview_new(MultiDictObject *md)
+static PyObject*
+multidict_keysview_new(MultiDictObject* md)
 {
-    _Multidict_ViewObject *mv =
-        PyObject_GC_New(_Multidict_ViewObject, md->state->KeysViewType);
-    if (mv == NULL) {
-        return NULL;
+    return _multidict_view_new(md, md->state->KeysViewType);
+}
+
+static Py_ssize_t
+multidict_keysview_sq_length(_Multidict_ViewObject* self)
+{
+    return md_keys_len(self->md);
+}
+
+static PyObject*
+multidict_keysview_tp_iter(_Multidict_ViewObject* self)
+{
+    return multidict_keys_iter_new(self->md, 0);
+}
+
+static PyObject*
+multidict_keysview_tp_repr(_Multidict_ViewObject* self)
+{
+    return md_repr(self->md, (PyObject*)self, true, false);
+}
+
+static int
+_keysview_has(MultiDictObject* md, PyObject* key)
+{
+    return md_contains(md, key);
+}
+
+/* `&`, or `view - other` if `subtract`. `view & other` and `view - other`
+   go by the view's own keys, `other & view` by other's. */
+COLD static PyObject*
+_keysview_filter(_Multidict_ViewObject* self, PyObject* other, bool reflected,
+                 bool subtract)
+{
+    PyObject* key = NULL;
+    PyObject* own = NULL;
+    PyObject* ret = NULL;
+    int st;
+    PyObject* iter = PyObject_GetIter(other);
+    if (UNLIKELY(iter == NULL)) {
+        return _type_error_to_notimplemented();
     }
-
-    _init_view(mv, md);
-
-    PyObject_GC_Track(mv);
-    return (PyObject *)mv;
-}
-
-static inline PyObject *
-multidict_keysview_iter(_Multidict_ViewObject *self)
-{
-    return multidict_keys_iter_new(self->md);
-}
-
-static inline PyObject *
-multidict_keysview_repr(_Multidict_ViewObject *self)
-{
-    PyObject *name =
-        PyObject_GetAttrString((PyObject *)Py_TYPE(self), "__name__");
-    if (name == NULL) {
-        return NULL;
-    }
-    PyObject *ret = md_repr(self->md, name, true, false);
-    Py_CLEAR(name);
-    return ret;
-}
-
-static inline PyObject *
-multidict_keysview_and1(_Multidict_ViewObject *self, PyObject *other)
-{
-    PyObject *key = NULL;
-    PyObject *key2 = NULL;
-    PyObject *ret = NULL;
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
+    ret = PySet_New(subtract ? (PyObject*)self : NULL);
+    if (UNLIKELY(ret == NULL)) {
         goto fail;
     }
-    ret = PySet_New(NULL);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((key = PyIter_Next(iter))) {
+    while ((st = PyIter_NextItem(iter, &key)) > 0) {
         if (!PyUnicode_Check(key)) {
-            Py_CLEAR(key);
+            Py_DECREF(key);
             continue;
         }
-        int tmp = md_contains(self->md, key, &key2);
-        if (tmp < 0) {
+        int found = reflected ? _keysview_has(self->md, key)
+                              : md_find_key(self->md, key, &own);
+        if (UNLIKELY(found < 0)) {
             goto fail;
         }
-        if (tmp > 0) {
-            if (PySet_Add(ret, key2) < 0) {
+        if (found > 0) {
+            PyObject* hit = reflected ? key : own;
+            int tmp = subtract ? PySet_Discard(ret, hit) : PySet_Add(ret, hit);
+            if (UNLIKELY(tmp < 0)) {
                 goto fail;
             }
         }
-        Py_CLEAR(key);
-        Py_CLEAR(key2);
+        Py_DECREF(key);
+        Py_CLEAR(own);
     }
-    if (PyErr_Occurred()) {
+    if (UNLIKELY(st < 0)) {
         goto fail;
     }
-    Py_CLEAR(iter);
+    Py_DECREF(iter);
     return ret;
 fail:
     Py_CLEAR(key);
-    Py_CLEAR(key2);
+    Py_CLEAR(own);
     Py_CLEAR(iter);
     Py_CLEAR(ret);
     return NULL;
 }
 
-static inline PyObject *
-multidict_keysview_and2(_Multidict_ViewObject *self, PyObject *other)
+static PyObject*
+_keysview_and(_Multidict_ViewObject* self, PyObject* other, bool reflected)
 {
-    PyObject *key = NULL;
-    PyObject *ret = NULL;
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    ret = PySet_New(NULL);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((key = PyIter_Next(iter))) {
-        if (!PyUnicode_Check(key)) {
-            Py_CLEAR(key);
-            continue;
-        }
-        int tmp = md_contains(self->md, key, NULL);
-        if (tmp < 0) {
-            goto fail;
-        }
-        if (tmp > 0) {
-            if (PySet_Add(ret, key) < 0) {
-                goto fail;
-            }
-        }
-        Py_CLEAR(key);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-    return ret;
-fail:
-    Py_CLEAR(key);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    return NULL;
+    return _keysview_filter(self, other, reflected, false);
 }
 
-static inline PyObject *
-multidict_keysview_and(PyObject *lft, PyObject *rht)
+static PyObject*
+multidict_keysview_nb_and(PyObject* lft, PyObject* rht)
 {
-    mod_state *state;
-    int tmp = get_mod_state_by_def_checked(lft, &state);
-    if (tmp < 0) {
-        return NULL;
-    } else if (tmp == 0) {
-        tmp = get_mod_state_by_def_checked(rht, &state);
-        if (tmp < 0) {
-            return NULL;
-        } else if (tmp == 0) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-    assert(state != NULL);
-    if (Keys_CheckExact(state, lft)) {
-        return multidict_keysview_and1((_Multidict_ViewObject *)lft, rht);
-    } else if (Keys_CheckExact(state, rht)) {
-        return multidict_keysview_and2((_Multidict_ViewObject *)rht, lft);
-    }
-    Py_RETURN_NOTIMPLEMENTED;
+    return _view_binop(lft, rht, false, true, _keysview_and);
 }
 
-static inline PyObject *
-multidict_keysview_or1(_Multidict_ViewObject *self, PyObject *other)
+/* The keys of `other` the view lacks, added to the view's own if
+   `with_self`: `view | other`, or `other - view`. */
+COLD static PyObject*
+_keysview_missing(_Multidict_ViewObject* self, PyObject* other, bool with_self)
 {
-    PyObject *key = NULL;
-    PyObject *ret = NULL;
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
+    PyObject* key = NULL;
+    PyObject* ret = NULL;
+    int st;
+    PyObject* iter = PyObject_GetIter(other);
+    if (UNLIKELY(iter == NULL)) {
+        return _type_error_to_notimplemented();
+    }
+    ret = PySet_New(with_self ? (PyObject*)self : NULL);
+    if (UNLIKELY(ret == NULL)) {
         goto fail;
     }
-    ret = PySet_New((PyObject *)self);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((key = PyIter_Next(iter))) {
-        if (!PyUnicode_Check(key)) {
-            if (PySet_Add(ret, key) < 0) {
-                goto fail;
-            }
-            Py_CLEAR(key);
-            continue;
-        }
-        int tmp = md_contains(self->md, key, NULL);
-        if (tmp < 0) {
+    while ((st = PyIter_NextItem(iter, &key)) > 0) {
+        // _keysview_has() answers 0 for a key that is not a str
+        int tmp = _keysview_has(self->md, key);
+        if (UNLIKELY(tmp < 0)) {
             goto fail;
         }
         if (tmp == 0) {
-            if (PySet_Add(ret, key) < 0) {
+            if (UNLIKELY(PySet_Add(ret, key) < 0)) {
                 goto fail;
             }
         }
-        Py_CLEAR(key);
+        Py_DECREF(key);
     }
-    if (PyErr_Occurred()) {
+    if (UNLIKELY(st < 0)) {
         goto fail;
     }
-    Py_CLEAR(iter);
+    Py_DECREF(iter);
     return ret;
 fail:
     Py_CLEAR(key);
@@ -1268,15 +1136,39 @@ fail:
     return NULL;
 }
 
-static inline PyObject *
-multidict_keysview_or2(_Multidict_ViewObject *self, PyObject *other)
+typedef struct _view_unmatched {
+    PyObject* seen;  // other's keys, by identity
+    PyObject* ret;
+} view_unmatched_t;
+
+static int
+_keysview_or_rht_visit(void* user_data, PyObject* identity, Py_hash_t hash,
+                       PyObject* key, PyObject* value)
 {
-    PyObject *iter = NULL;
-    PyObject *identity = NULL;
-    PyObject *key = NULL;
-    PyObject *tmp_set = NULL;
-    PyObject *ret = PySet_New(other);
-    if (ret == NULL) {
+    (void)hash;
+    (void)value;
+    view_unmatched_t* state = (view_unmatched_t*)user_data;
+    int tmp = PySet_Contains(state->seen, identity);
+    if (tmp == 0) {
+        tmp = PySet_Add(state->ret, key);
+    }
+    if (tmp == 0) {
+        tmp = PySet_Add(state->seen, identity);  // a later spelling skips
+    }
+    return tmp < 0 ? -1 : 1;
+}
+
+// other | view
+COLD static PyObject*
+_keysview_or_rht(_Multidict_ViewObject* self, PyObject* other)
+{
+    PyObject* iter = NULL;
+    PyObject* identity = NULL;
+    PyObject* key = NULL;
+    PyObject* tmp_set = NULL;
+    int st;
+    PyObject* ret = PySet_New(other);
+    if (UNLIKELY(ret == NULL)) {
         if (PyErr_ExceptionMatches(PyExc_TypeError)) {
             PyErr_Clear();
             Py_RETURN_NOTIMPLEMENTED;
@@ -1284,57 +1176,39 @@ multidict_keysview_or2(_Multidict_ViewObject *self, PyObject *other)
         goto fail;
     }
     iter = PyObject_GetIter(ret);
-    if (iter == NULL) {
+    if (UNLIKELY(iter == NULL)) {
         goto fail;
     }
     tmp_set = PySet_New(NULL);
-    if (tmp_set == NULL) {
+    if (UNLIKELY(tmp_set == NULL)) {
         goto fail;
     }
-    while ((key = PyIter_Next(iter))) {
+    while ((st = PyIter_NextItem(iter, &key)) > 0) {
         if (!PyUnicode_Check(key)) {
-            Py_CLEAR(key);
+            Py_DECREF(key);
             continue;
         }
         identity = md_calc_identity(self->md, key);
-        if (identity == NULL) {
+        if (UNLIKELY(identity == NULL)) {
             goto fail;
         }
-        if (PySet_Add(tmp_set, identity) < 0) {
+        if (UNLIKELY(PySet_Add(tmp_set, identity) < 0)) {
             goto fail;
         }
         Py_CLEAR(identity);
-        Py_CLEAR(key);
+        Py_DECREF(key);
     }
-    if (PyErr_Occurred()) {
+    if (UNLIKELY(st < 0)) {
         goto fail;
     }
     Py_CLEAR(iter);
 
-    md_pos_t pos;
-    md_init_pos(self->md, &pos);
-
-    while (true) {
-        int tmp = md_next(self->md, &pos, &identity, &key, NULL);
-        if (tmp < 0) {
-            goto fail;
-        } else if (tmp == 0) {
-            break;
-        }
-
-        tmp = PySet_Contains(tmp_set, identity);
-        if (tmp < 0) {
-            goto fail;
-        }
-        if (tmp == 0) {
-            if (PySet_Add(ret, key) < 0) {
-                goto fail;
-            }
-        }
-        Py_CLEAR(identity);
-        Py_CLEAR(key);
+    view_unmatched_t state = {tmp_set, ret};
+    if (UNLIKELY(md_walk_all(self->md, true, _keysview_or_rht_visit, &state) <
+                 0)) {
+        goto fail;
     }
-    Py_CLEAR(tmp_set);
+    Py_DECREF(tmp_set);
     return ret;
 fail:
     Py_CLEAR(identity);
@@ -1345,269 +1219,124 @@ fail:
     return NULL;
 }
 
-static inline PyObject *
-multidict_keysview_or(PyObject *lft, PyObject *rht)
+static PyObject*
+_keysview_or(_Multidict_ViewObject* self, PyObject* other, bool reflected)
 {
-    mod_state *state;
-    int tmp = get_mod_state_by_def_checked(lft, &state);
-    if (tmp < 0) {
-        return NULL;
-    } else if (tmp == 0) {
-        tmp = get_mod_state_by_def_checked(rht, &state);
-        if (tmp < 0) {
-            return NULL;
-        } else if (tmp == 0) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
+    if (reflected) {
+        return _keysview_or_rht(self, other);
     }
-    assert(state != NULL);
-    if (Keys_CheckExact(state, lft)) {
-        return multidict_keysview_or1((_Multidict_ViewObject *)lft, rht);
-    } else if (Keys_CheckExact(state, rht)) {
-        return multidict_keysview_or2((_Multidict_ViewObject *)rht, lft);
-    }
-    Py_RETURN_NOTIMPLEMENTED;
+    return _keysview_missing(self, other, true);
 }
 
-static inline PyObject *
-multidict_keysview_sub1(_Multidict_ViewObject *self, PyObject *other)
+static PyObject*
+multidict_keysview_nb_or(PyObject* lft, PyObject* rht)
 {
-    int tmp;
-    PyObject *key = NULL;
-    PyObject *key2 = NULL;
-    PyObject *ret = NULL;
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    ret = PySet_New((PyObject *)self);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((key = PyIter_Next(iter))) {
-        if (!PyUnicode_Check(key)) {
-            Py_CLEAR(key);
-            continue;
-        }
-        tmp = md_contains(self->md, key, &key2);
-        if (tmp < 0) {
-            goto fail;
-        }
-        if (tmp > 0) {
-            if (PySet_Discard(ret, key2) < 0) {
-                goto fail;
-            }
-        }
-        Py_CLEAR(key);
-        Py_CLEAR(key2);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-    return ret;
-fail:
-    Py_CLEAR(key);
-    Py_CLEAR(key2);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    return NULL;
+    return _view_binop(lft, rht, false, true, _keysview_or);
 }
 
-static inline PyObject *
-multidict_keysview_sub2(_Multidict_ViewObject *self, PyObject *other)
+static PyObject*
+_keysview_sub(_Multidict_ViewObject* self, PyObject* other, bool reflected)
 {
-    int tmp;
-    PyObject *key = NULL;
-    PyObject *ret = NULL;
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
+    if (reflected) {
+        return _keysview_missing(self, other, false);
     }
-    ret = PySet_New(other);
-    if (ret == NULL) {
-        goto fail;
-    }
-    while ((key = PyIter_Next(iter))) {
-        if (!PyUnicode_Check(key)) {
-            Py_CLEAR(key);
-            continue;
-        }
-        tmp = md_contains(self->md, key, NULL);
-        if (tmp < 0) {
-            goto fail;
-        }
-        if (tmp > 0) {
-            if (PySet_Discard(ret, key) < 0) {
-                goto fail;
-            }
-        }
-        Py_CLEAR(key);
-    }
-    if (PyErr_Occurred()) {
-        goto fail;
-    }
-    Py_CLEAR(iter);
-    return ret;
-fail:
-    Py_CLEAR(key);
-    Py_CLEAR(iter);
-    Py_CLEAR(ret);
-    return NULL;
+    return _keysview_filter(self, other, false, true);
 }
 
-static inline PyObject *
-multidict_keysview_sub(PyObject *lft, PyObject *rht)
+static PyObject*
+multidict_keysview_nb_subtract(PyObject* lft, PyObject* rht)
 {
-    mod_state *state;
-    int tmp = get_mod_state_by_def_checked(lft, &state);
-    if (tmp < 0) {
-        return NULL;
-    } else if (tmp == 0) {
-        tmp = get_mod_state_by_def_checked(rht, &state);
-        if (tmp < 0) {
-            return NULL;
-        } else if (tmp == 0) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-    assert(state != NULL);
-    if (Keys_CheckExact(state, lft)) {
-        return multidict_keysview_sub1((_Multidict_ViewObject *)lft, rht);
-    } else if (Keys_CheckExact(state, rht)) {
-        return multidict_keysview_sub2((_Multidict_ViewObject *)rht, lft);
-    }
-    Py_RETURN_NOTIMPLEMENTED;
+    return _view_binop(lft, rht, false, true, _keysview_sub);
 }
 
-static inline PyObject *
-multidict_keysview_xor(_Multidict_ViewObject *self, PyObject *other)
+static PyObject*
+multidict_keysview_xor(PyObject* lft, PyObject* rht)
 {
-    mod_state *state;
-    int tmp = get_mod_state_by_def_checked((PyObject *)self, &state);
-    if (tmp < 0) {
-        return NULL;
-    } else if (tmp == 0) {
-        tmp = get_mod_state_by_def_checked(other, &state);
-        if (tmp < 0) {
-            return NULL;
-        } else if (tmp == 0) {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-    assert(state != NULL);
-    if (!Keys_CheckExact(state, self)) {
-        if (Keys_CheckExact(state, other)) {
-            return multidict_keysview_xor((_Multidict_ViewObject *)other,
-                                          (PyObject *)self);
-        } else {
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-    }
-
-    PyObject *ret = NULL;
-    PyObject *tmp1 = NULL;
-    PyObject *tmp2 = NULL;
-    PyObject *rht = PySet_New(other);
-    if (rht == NULL) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
-        goto fail;
-    }
-    tmp1 = PyNumber_Subtract((PyObject *)self, rht);
-    if (tmp1 == NULL) {
-        goto fail;
-    }
-    tmp2 = PyNumber_Subtract(rht, (PyObject *)self);
-    if (tmp2 == NULL) {
-        goto fail;
-    }
-    ret = PyNumber_InPlaceOr(tmp1, tmp2);
-    if (ret == NULL) {
-        goto fail;
-    }
-    Py_CLEAR(tmp1);
-    Py_CLEAR(tmp2);
-    Py_CLEAR(rht);
-    return ret;
-fail:
-    Py_CLEAR(tmp1);
-    Py_CLEAR(tmp2);
-    Py_CLEAR(rht);
-    Py_CLEAR(ret);
-    return NULL;
+    return _view_binop(lft, rht, false, false, _view_xor);
 }
 
-static inline int
-multidict_keysview_contains(_Multidict_ViewObject *self, PyObject *key)
+static int
+multidict_keysview_sq_contains(_Multidict_ViewObject* self, PyObject* key)
 {
-    return md_contains(self->md, key, NULL);
+    return md_contains(self->md, key);
 }
 
-static inline PyObject *
-multidict_keysview_isdisjoint(_Multidict_ViewObject *self, PyObject *other)
+COLD static PyObject*
+_multidict_keysview_isdisjoint_impl(_Multidict_ViewObject* self,
+                                    PyObject* other)
 {
-    PyObject *iter = PyObject_GetIter(other);
-    if (iter == NULL) {
+    PyObject* iter = PyObject_GetIter(other);
+    if (UNLIKELY(iter == NULL)) {
         return NULL;
     }
-    PyObject *key = NULL;
-    while ((key = PyIter_Next(iter))) {
-        int tmp = md_contains(self->md, key, NULL);
-        Py_CLEAR(key);
-        if (tmp < 0) {
+    PyObject* key = NULL;
+    int st;
+    while ((st = PyIter_NextItem(iter, &key)) > 0) {
+        int tmp = md_contains(self->md, key);
+        Py_DECREF(key);
+        if (UNLIKELY(tmp < 0)) {
             Py_CLEAR(iter);
             return NULL;
         }
         if (tmp > 0) {
-            Py_CLEAR(iter);
+            Py_DECREF(iter);
             Py_RETURN_FALSE;
         }
     }
-    Py_CLEAR(iter);
-    if (PyErr_Occurred()) {
+    Py_DECREF(iter);
+    if (UNLIKELY(st < 0)) {
         return NULL;
     }
     Py_RETURN_TRUE;
 }
 
+static PyObject*
+multidict_keysview_isdisjoint(_Multidict_ViewObject* self, PyObject* other)
+{
+    PyObject* ret;
+    Py_BEGIN_CRITICAL_SECTION(self->md);
+    ret = _multidict_keysview_isdisjoint_impl(self, other);
+    Py_END_CRITICAL_SECTION();
+    return ret;
+}
+
 PyDoc_STRVAR(keysview_isdisjoint_doc,
              "Return True if two sets have a null intersection.");
+
+static PyObject*
+multidict_keysview_reversed(_Multidict_ViewObject* self,
+                            PyObject* Py_UNUSED(ignored))
+{
+    return multidict_keys_iter_new(self->md, 1);
+}
 
 static PyMethodDef multidict_keysview_methods[] = {
     {"isdisjoint",
      (PyCFunction)multidict_keysview_isdisjoint,
      METH_O,
      keysview_isdisjoint_doc},
+    {"__reversed__",
+     (PyCFunction)multidict_keysview_reversed,
+     METH_NOARGS,
+     view_reversed_doc},
     {NULL, NULL} /* sentinel */
 };
 
 static PyType_Slot multidict_keysview_slots[] = {
-    {Py_tp_new, multidict_view_forbidden_new},
-    {Py_tp_dealloc, multidict_view_dealloc},
-    {Py_tp_repr, multidict_keysview_repr},
+    {Py_tp_dealloc, multidict_view_tp_dealloc},
+    {Py_tp_repr, multidict_keysview_tp_repr},
 
-    {Py_nb_subtract, multidict_keysview_sub},
-    {Py_nb_and, multidict_keysview_and},
+    {Py_nb_subtract, multidict_keysview_nb_subtract},
+    {Py_nb_and, multidict_keysview_nb_and},
     {Py_nb_xor, multidict_keysview_xor},
-    {Py_nb_or, multidict_keysview_or},
-    {Py_sq_length, multidict_view_len},
-    {Py_sq_contains, multidict_keysview_contains},
+    {Py_nb_or, multidict_keysview_nb_or},
+    {Py_sq_length, multidict_keysview_sq_length},
+    {Py_sq_contains, multidict_keysview_sq_contains},
     {Py_tp_getattro, PyObject_GenericGetAttr},
-    {Py_tp_traverse, multidict_view_traverse},
-    {Py_tp_clear, multidict_view_clear},
+    {Py_tp_traverse, multidict_view_tp_traverse},
+    {Py_tp_clear, multidict_view_tp_clear},
     {Py_tp_richcompare, multidict_view_richcompare},
-    {Py_tp_iter, multidict_keysview_iter},
+    {Py_tp_iter, multidict_keysview_tp_iter},
     {Py_tp_methods, multidict_keysview_methods},
     {0, NULL},
 };
@@ -1615,104 +1344,88 @@ static PyType_Slot multidict_keysview_slots[] = {
 static PyType_Spec multidict_keysview_spec = {
     .name = "multidict._multidict._KeysView",
     .basicsize = sizeof(_Multidict_ViewObject),
-    .flags = (Py_TPFLAGS_DEFAULT
-#if PY_VERSION_HEX >= 0x030a0000
-              | Py_TPFLAGS_IMMUTABLETYPE
-#endif
-              | Py_TPFLAGS_HAVE_GC),
+    .flags = (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE |
+              Py_TPFLAGS_DISALLOW_INSTANTIATION | Py_TPFLAGS_HAVE_GC),
     .slots = multidict_keysview_slots,
 };
 
 /********** Values **********/
 
-static inline PyObject *
-multidict_valuesview_new(MultiDictObject *md)
+static PyObject*
+multidict_valuesview_new(MultiDictObject* md)
 {
-    _Multidict_ViewObject *mv =
-        PyObject_GC_New(_Multidict_ViewObject, md->state->ValuesViewType);
-    if (mv == NULL) {
-        return NULL;
-    }
-
-    _init_view(mv, md);
-
-    PyObject_GC_Track(mv);
-    return (PyObject *)mv;
+    return _multidict_view_new(md, md->state->ValuesViewType);
 }
 
-static inline PyObject *
-multidict_valuesview_iter(_Multidict_ViewObject *self)
+static PyObject*
+multidict_valuesview_tp_iter(_Multidict_ViewObject* self)
 {
-    return multidict_values_iter_new(self->md);
+    return multidict_values_iter_new(self->md, 0);
 }
 
-static inline PyObject *
-multidict_valuesview_repr(_Multidict_ViewObject *self)
+static PyObject*
+multidict_valuesview_tp_repr(_Multidict_ViewObject* self)
 {
-    int tmp = Py_ReprEnter((PyObject *)self);
-    if (tmp < 0) {
-        return NULL;
-    }
-    if (tmp > 0) {
-        return PyUnicode_FromString("...");
-    }
-    PyObject *name =
-        PyObject_GetAttrString((PyObject *)Py_TYPE(self), "__name__");
-    if (name == NULL) {
-        Py_ReprLeave((PyObject *)self);
-        return NULL;
-    }
-    PyObject *ret = md_repr(self->md, name, false, true);
-    Py_ReprLeave((PyObject *)self);
-    Py_CLEAR(name);
-    return ret;
+    return md_repr(self->md, (PyObject*)self, false, true);
 }
+
+static PyObject*
+multidict_valuesview_reversed(_Multidict_ViewObject* self,
+                              PyObject* Py_UNUSED(ignored))
+{
+    return multidict_values_iter_new(self->md, 1);
+}
+
+static PyMethodDef multidict_valuesview_methods[] = {
+    {"__reversed__",
+     (PyCFunction)multidict_valuesview_reversed,
+     METH_NOARGS,
+     view_reversed_doc},
+    {NULL, NULL} /* sentinel */
+};
 
 static PyType_Slot multidict_valuesview_slots[] = {
-    {Py_tp_new, multidict_view_forbidden_new},
-    {Py_tp_dealloc, multidict_view_dealloc},
-    {Py_tp_repr, multidict_valuesview_repr},
+    {Py_tp_dealloc, multidict_view_tp_dealloc},
+    {Py_tp_repr, multidict_valuesview_tp_repr},
 
-    {Py_sq_length, multidict_view_len},
+    {Py_sq_length, multidict_view_sq_length},
     {Py_tp_getattro, PyObject_GenericGetAttr},
-    {Py_tp_traverse, multidict_view_traverse},
-    {Py_tp_clear, multidict_view_clear},
-    {Py_tp_iter, multidict_valuesview_iter},
+    {Py_tp_traverse, multidict_view_tp_traverse},
+    {Py_tp_clear, multidict_view_tp_clear},
+    {Py_tp_iter, multidict_valuesview_tp_iter},
+    {Py_tp_methods, multidict_valuesview_methods},
     {0, NULL},
 };
 
 static PyType_Spec multidict_valuesview_spec = {
     .name = "multidict._multidict._ValuesView",
     .basicsize = sizeof(_Multidict_ViewObject),
-    .flags = (Py_TPFLAGS_DEFAULT
-#if PY_VERSION_HEX >= 0x030a0000
-              | Py_TPFLAGS_IMMUTABLETYPE
-#endif
-              | Py_TPFLAGS_HAVE_GC),
+    .flags = (Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE |
+              Py_TPFLAGS_DISALLOW_INSTANTIATION | Py_TPFLAGS_HAVE_GC),
     .slots = multidict_valuesview_slots,
 };
 
-static inline int
-multidict_views_init(PyObject *module, mod_state *state)
+static int
+multidict_views_init(PyObject* module, mod_state* state)
 {
-    PyObject *tmp;
+    PyObject* tmp;
     tmp = PyType_FromModuleAndSpec(module, &multidict_itemsview_spec, NULL);
-    if (tmp == NULL) {
+    if (UNLIKELY(tmp == NULL)) {
         return -1;
     }
-    state->ItemsViewType = (PyTypeObject *)tmp;
+    state->ItemsViewType = (PyTypeObject*)tmp;
 
     tmp = PyType_FromModuleAndSpec(module, &multidict_valuesview_spec, NULL);
-    if (tmp == NULL) {
+    if (UNLIKELY(tmp == NULL)) {
         return -1;
     }
-    state->ValuesViewType = (PyTypeObject *)tmp;
+    state->ValuesViewType = (PyTypeObject*)tmp;
 
     tmp = PyType_FromModuleAndSpec(module, &multidict_keysview_spec, NULL);
-    if (tmp == NULL) {
+    if (UNLIKELY(tmp == NULL)) {
         return -1;
     }
-    state->KeysViewType = (PyTypeObject *)tmp;
+    state->KeysViewType = (PyTypeObject*)tmp;
 
     return 0;
 }
