@@ -496,16 +496,16 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
 class _ValuesView(_ViewBase[_V], ValuesView[_V]):
     @_locked_md
     def __contains__(self, value: object) -> bool:
-        # __eq__() of the compared value can mutate the multidict
+        # __eq__() of the compared value can mutate the multidict; a match
+        # ends the scan before it would notice, as it does in C, where the
+        # view has no sq_contains and the fallback iteration stops there
         version = self._md._version
-        found = False
         for e in self._md._keys.iter_entries():
             if e.value is value or e.value == value:
-                found = True
-                break
-        if self._md._version != version:
-            raise RuntimeError("Dictionary changed during iteration")
-        return found
+                return True
+            if self._md._version != version:
+                raise RuntimeError("Dictionary changed during iteration")
+        return False
 
     def __iter__(self) -> _Iter[_V]:
         return _Iter(len(self), self._iter(self._md._version), _iter_lock(self._md))

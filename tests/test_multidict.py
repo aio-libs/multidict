@@ -2425,22 +2425,28 @@ def test_keys_view_repr_raises_when_a_key_mutates(
         repr(md.keys())
 
 
-def test_values_view_contains_raises_when_mutated(
-    any_multidict_class: type[MultiDict[object]],
+@pytest.mark.parametrize("matches", (False, True))
+def test_values_view_contains_when_a_comparison_mutates(
+    any_multidict_class: type[MultiDict[object]], matches: bool
 ) -> None:
     """`value in md.values()` reports the compared value's `__eq__()`
-    mutating the multidict, instead of answering from the old table."""
+    mutating the multidict, instead of answering from the old table. A
+    match is still answered, since the scan stops at it before it could
+    notice, as the C fallback iteration does."""
     md: MultiDict[object] = any_multidict_class()
 
     class Evil:
         def __eq__(self, other: object) -> bool:
             md.add("x", 1)
-            return False
+            return matches
 
     md.add("k", Evil())
     md.add("k2", Evil())
-    with pytest.raises(RuntimeError, match="changed during iteration"):
-        Evil() in md.values()
+    if matches:
+        assert Evil() in md.values()
+    else:
+        with pytest.raises(RuntimeError, match="changed during iteration"):
+            Evil() in md.values()
 
 
 def test_keys_view_ror_raises_when_a_key_mutates(
