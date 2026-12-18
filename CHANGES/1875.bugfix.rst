@@ -1,0 +1,4 @@
+Fixed ``other - md.items()`` of the C extension returning a set when the
+multidict held a value that could not be hashed and no pair of ``other``
+was left to match it. It raised :exc:`TypeError` in that case, as dict
+views and the pure-Python implementation did -- by :user:`arod19`.
