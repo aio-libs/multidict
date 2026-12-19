@@ -1073,7 +1073,7 @@ jobs:
         ${{ needs.build-pure-python-dists.outputs.sdist-filename }}
       dists-artifact-name: ${{ needs.pre-setup.outputs.dists-artifact-name }}
       # CIBW_ARCHS_LINUX: Build emulated architectures if QEMU, else "auto"
-      # CIBW_BUILD_FRONTEND: override pyproject.toml's `build[uv]` because
+      # CIBW_BUILD_FRONTEND: override .cibuildwheel.toml's `build[uv]` because
       # the pypa odd-arch containers do not ship `uv` preinstalled
       # CIBW_TEST_COMMAND: under QEMU, skip the pure-Python runs of the tests
       # marked `expensive`, and the `threaded` ones on GIL builds; they took
