@@ -1,0 +1,4 @@
+Moved the ``cibuildwheel`` configuration from ``pyproject.toml`` to
+a dedicated ``.cibuildwheel.toml`` file, and added that file to
+the source distribution, which the wheels are built from
+-- by :user:`aiolibsbot`.
