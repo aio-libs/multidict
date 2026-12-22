@@ -10,6 +10,7 @@ from importlib import import_module
 from types import ModuleType
 
 import pytest
+from pytest_harvest import saved_fixture
 
 from multidict import (
     CIMultiDict,
@@ -17,6 +18,7 @@ from multidict import (
     MultiDictProxy,
     MultiMapping,
     MutableMultiMapping,
+    istr,
 )
 
 C_EXT_MARK = pytest.mark.c_extension
@@ -182,6 +184,33 @@ def multidict_getversion_callable(
 ) -> Callable[[MultiDict[object] | MultiDictProxy[object]], int]:
     """Return a ``getversion()`` function for current implementation."""
     return multidict_module.getversion  # type: ignore[no-any-return]
+
+
+@pytest.fixture(scope="session", params=range(pickle.HIGHEST_PROTOCOL + 1), ids=str)
+def pickle_protocol(request: pytest.FixtureRequest) -> int:
+    return request.param  # type: ignore[no-any-return]
+
+
+@pytest.fixture(scope="session")
+@saved_fixture
+def pickle_protocol_multidict(
+    pickle_protocol: int,
+    any_multidict_class: type[MultiDict[int]],
+) -> tuple[bytes, type[MultiDict[int]]]:
+    return pickle.dumps(
+        any_multidict_class([("a", 1), ("a", 2)]), pickle_protocol
+    ), any_multidict_class
+
+
+@pytest.fixture(scope="session")
+@saved_fixture
+def pickle_protocol_istr(
+    pickle_protocol: int,
+    case_insensitive_str_class: type[istr],
+) -> tuple[bytes, type[istr]]:
+    return pickle.dumps(
+        case_insensitive_str_class("str"), pickle_protocol
+    ), case_insensitive_str_class
 
 
 def pytest_addoption(
