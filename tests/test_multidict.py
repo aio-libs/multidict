@@ -2011,6 +2011,20 @@ def test_items_set_ops_with_an_unhashable_key(
     assert [] | md.items() == {("a", 1)}
 
 
+@pytest.mark.parametrize(
+    "other",
+    ([], ["key"], [("key", "a")]),
+    ids=("empty", "not-a-pair", "emptied-by-a-match"),
+)
+def test_items_rsub_with_an_unhashable_value(
+    any_multidict_class: type[MultiDict[object]], other: list[object]
+) -> None:
+    md = any_multidict_class([("key", "a"), ("other", [])])
+
+    with pytest.raises(TypeError, match="unhashable"):
+        other - md.items()
+
+
 class _GrowingHash:
     """Adds a pair to the multidict the first time it is hashed."""
 
