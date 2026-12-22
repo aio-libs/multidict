@@ -294,9 +294,13 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
     @reprlib.recursive_repr()
     @_locked_md
     def __repr__(self) -> str:
+        # repr() of a key or a value runs code that can mutate the multidict
+        version = self._md._version
         lst = []
         for e in self._md._keys.iter_entries():
             lst.append(f"{e.key!r}: {e.value!r}")
+        if self._md._version != version:
+            raise RuntimeError("Dictionary changed during iteration")
         body = ", ".join(lst)
         return f"<{self.__class__.__name__}({body})>"
 
@@ -492,9 +496,15 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
 class _ValuesView(_ViewBase[_V], ValuesView[_V]):
     @_locked_md
     def __contains__(self, value: object) -> bool:
+        # __eq__() of the compared value can mutate the multidict; a match
+        # ends the scan before it would notice, as it does in C, where the
+        # view has no sq_contains and the fallback iteration stops there
+        version = self._md._version
         for e in self._md._keys.iter_entries():
             if e.value is value or e.value == value:
                 return True
+            if self._md._version != version:
+                raise RuntimeError("Dictionary changed during iteration")
         return False
 
     def __iter__(self) -> _Iter[_V]:
@@ -521,9 +531,13 @@ class _ValuesView(_ViewBase[_V], ValuesView[_V]):
     @reprlib.recursive_repr()
     @_locked_md
     def __repr__(self) -> str:
+        # repr() of a value runs code that can mutate the multidict
+        version = self._md._version
         lst = []
         for e in self._md._keys.iter_entries():
             lst.append(repr(e.value))
+        if self._md._version != version:
+            raise RuntimeError("Dictionary changed during iteration")
         body = ", ".join(lst)
         return f"<{self.__class__.__name__}({body})>"
 
@@ -572,9 +586,13 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
     @reprlib.recursive_repr()
     @_locked_md
     def __repr__(self) -> str:
+        # repr() of a key runs code that can mutate the multidict
+        version = self._md._version
         lst = []
         for e in self._md._keys.iter_first_entries():
             lst.append(f"{e.key!r}")
+        if self._md._version != version:
+            raise RuntimeError("Dictionary changed during iteration")
         body = ", ".join(lst)
         return f"<{self.__class__.__name__}({body})>"
 
@@ -639,9 +657,13 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
             identity = self._md._identity(key)
             tmp.add(identity)
 
+        # __hash__() of a key runs code that can mutate the multidict
+        version = self._md._version
         for e in self._md._keys.iter_first_entries():
             if e.identity not in tmp:
                 ret.add(e.key)
+        if self._md._version != version:
+            raise RuntimeError("Dictionary changed during iteration")
         return ret
 
     @_locked_md_pair
@@ -1172,7 +1194,11 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
     @reprlib.recursive_repr()
     @_locked
     def __repr__(self) -> str:
+        # repr() of a key or a value runs code that can mutate the multidict
+        version = self._version
         body = ", ".join(f"{e.key!r}: {e.value!r}" for e in self._keys.iter_entries())
+        if self._version != version:
+            raise RuntimeError("Dictionary changed during iteration")
         return f"<{self.__class__.__name__}({body})>"
 
     if sys.implementation.name != "pypy":
