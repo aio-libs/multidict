@@ -328,7 +328,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
             last = -1
             for slot, idx, e in keys.iter_hash(hash_):
                 if idx > last and e.identity == identity:
-                    matches.append((e.key, e.value))
+                    matches.append((self._md._key(e.key), e.value))
                     last = idx
                     if not keys.maybe_dups:
                         break  # the key's only entry
@@ -592,7 +592,7 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
             hash_ = hash(identity) & MAXSIZE
             for slot, idx, e in self._md._keys.iter_hash(hash_):
                 if e.identity == identity:  # pragma: no branch
-                    ret.add(e.key)
+                    ret.add(self._md._key(e.key))
                     break
         return ret
 
@@ -641,7 +641,7 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
 
         for e in self._md._keys.iter_first_entries():
             if e.identity not in tmp:
-                ret.add(e.key)
+                ret.add(self._md._key(e.key))
         return ret
 
     @_locked_md_pair
