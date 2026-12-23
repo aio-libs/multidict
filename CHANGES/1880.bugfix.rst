@@ -1,0 +1,6 @@
+Fixed :meth:`~multidict.MultiDictProxy.copy` in the pure-Python
+implementation returning a plain :class:`~multidict.MultiDict` or
+:class:`~multidict.CIMultiDict` instead of the class of the proxied
+multidict, as the C extension does; the copy of a
+:class:`~multidict.MultiDictProxy` over a :class:`~multidict.CIMultiDict`
+lost case-insensitive lookups -- by :user:`savealamb`.

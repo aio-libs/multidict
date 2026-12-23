@@ -46,6 +46,26 @@ def test_cimultidict_proxy_copy_type(multidict_module: types.ModuleType) -> None
     assert isinstance(p.copy(), multidict_module.CIMultiDict)
 
 
+def test_multidict_proxy_copy_keeps_case_insensitivity(
+    multidict_module: types.ModuleType,
+) -> None:
+    d = multidict_module.CIMultiDict(key="val")
+    copied = multidict_module.MultiDictProxy(d).copy()
+    assert type(copied) is multidict_module.CIMultiDict
+    assert copied["KEY"] == "val"
+
+
+@pytest.mark.parametrize("name", ("MultiDict", "CIMultiDict"))
+def test_proxy_copy_keeps_subclass(
+    multidict_module: types.ModuleType, name: str
+) -> None:
+    cls = type("Sub", (getattr(multidict_module, name),), {})
+    proxy = getattr(multidict_module, f"{name}Proxy")(cls(key="val"))
+    copied = proxy.copy()
+    assert type(copied) is cls
+    assert copied == {"key": "val"}
+
+
 def test_create_multidict_proxy_from_nonmultidict(
     multidict_module: types.ModuleType,
 ) -> None:
