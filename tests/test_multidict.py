@@ -4709,6 +4709,23 @@ def test_ci_read_keeps_str_subclass_key(
     assert released == [True]
 
 
+def test_ci_repr_uses_istr_for_str_subclass_key(
+    case_insensitive_multidict_class: type[CIMultiDict[int]],
+) -> None:
+    """Repr of a CIMultiDict and its key/item views formats the istr key,
+    not a str subclass's custom __repr__."""
+
+    class Key(str):
+        def __repr__(self) -> str:
+            return f"Key({super().__repr__()})"
+
+    d = case_insensitive_multidict_class([(Key("Foo"), 1)])
+    cls_name = type(d).__name__
+    assert repr(d) == f"<{cls_name}('Foo': 1)>"
+    assert repr(d.keys()) == "<_KeysView('Foo')>"
+    assert repr(d.items()) == "<_ItemsView('Foo': 1)>"
+
+
 @pytest.mark.c_extension
 def test_multidict_refers_to_its_module() -> None:
     """Every multidict holds a strong reference to ``multidict._multidict``.
