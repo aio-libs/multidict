@@ -296,7 +296,7 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
     def __repr__(self) -> str:
         lst = []
         for e in self._md._keys.iter_entries():
-            lst.append(f"{e.key!r}: {e.value!r}")
+            lst.append(f"{self._md._key(e.key)!r}: {e.value!r}")
         body = ", ".join(lst)
         return f"<{self.__class__.__name__}({body})>"
 
@@ -574,7 +574,7 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
     def __repr__(self) -> str:
         lst = []
         for e in self._md._keys.iter_first_entries():
-            lst.append(f"{e.key!r}")
+            lst.append(f"{self._md._key(e.key)!r}")
         body = ", ".join(lst)
         return f"<{self.__class__.__name__}({body})>"
 
@@ -1172,7 +1172,9 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
     @reprlib.recursive_repr()
     @_locked
     def __repr__(self) -> str:
-        body = ", ".join(f"{e.key!r}: {e.value!r}" for e in self._keys.iter_entries())
+        body = ", ".join(
+            f"{self._key(e.key)!r}: {e.value!r}" for e in self._keys.iter_entries()
+        )
         return f"<{self.__class__.__name__}({body})>"
 
     if sys.implementation.name != "pypy":
