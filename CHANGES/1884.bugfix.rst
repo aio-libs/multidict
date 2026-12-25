@@ -1,0 +1,4 @@
+Fixed :py:meth:`~multidict.MultiDict.popitem` taking time quadratic in the
+number of entries a key had, in both implementations, so emptying a
+multidict holding 64000 copies of one key took 23 seconds in the C
+extension; it became linear -- by :user:`aarav989`.

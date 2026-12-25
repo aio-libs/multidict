@@ -745,6 +745,10 @@ def estimate_log2_keysize(n: int) -> int:
     return (((n * 3 + 1) // 2) | 7).bit_length()
 
 
+# 5 inverted modulo 2**64, and so modulo every narrower power of two
+_PROBE_STEP_INV = 0xCCCCCCCCCCCCCCCD
+
+
 @dataclass
 class _Entry(Generic[_V]):
     hash: int
@@ -775,6 +779,8 @@ class _HtKeys(Generic[_V]):
     # set once an insert finds an equal hash on its probe chain, so two
     # entries may share an identity; never cleared, only carried
     maybe_dups: bool = False
+    # the slot popitem() took an entry from, for del_idx()
+    pop_slot: int = 0
 
     @functools.cached_property
     def nslots(self) -> int:
@@ -953,13 +959,28 @@ class _HtKeys(Generic[_V]):
     def del_idx(self, hash_: int, idx: int) -> None:
         mask = self.mask
         indices = self.indices
-        i = hash_ & mask
-        perturb = hash_
-        ix = indices[i]
-        while ix != idx:
-            perturb >>= 5
-            i = (i * 5 + perturb + 1) & mask
+        # A key's duplicates share a chain in index order and popitem()
+        # takes the last of them, so probing from the chain's first slot
+        # walks past every earlier one, and draining a key of n of them
+        # costs O(n^2) probe steps. The step after perturb reaches 0 is
+        # i * 5 + 1, so stepping back lands on the entry added before,
+        # and only a miss probes. Every index is in exactly one slot,
+        # which makes a slot holding `idx` the right one however it was
+        # reached. A table of its own is not worth remembering, so a key
+        # found in its first slot leaves the hint to the one paying.
+        i = (self.pop_slot - 1) * _PROBE_STEP_INV & mask
+        if indices[i] == idx:
+            self.pop_slot = i
+        else:
+            i = hash_ & mask
+            perturb = hash_
             ix = indices[i]
+            while ix != idx:
+                perturb >>= 5
+                i = (i * 5 + perturb + 1) & mask
+                ix = indices[i]
+            if i != hash_ & mask:
+                self.pop_slot = i
         indices[i] = -2
 
     def iter_entries(self, reverse: bool = False) -> Iterator[_Entry[_V]]:

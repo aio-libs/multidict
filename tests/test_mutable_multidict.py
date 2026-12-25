@@ -1166,6 +1166,28 @@ def test_add_many_duplicate_keys_after_delete(
     assert md.getall("a") == [str(-i) for i in range(1300)]
 
 
+def test_popitem_drains_duplicates_of_one_key(
+    any_multidict_class: type[MultiDict[str]],
+) -> None:
+    """popitem() takes the last of a key's duplicates off its probe chain."""
+    md = any_multidict_class()
+    for i in range(600):
+        md.add("x-a", f"val{i}")
+        md.add(f"k{i}", f"other{i}")
+
+    popped = [md.popitem() for _ in range(400)]
+    assert popped == [
+        pair
+        for i in range(599, 399, -1)
+        for pair in ((f"k{i}", f"other{i}"), ("x-a", f"val{i}"))
+    ]
+
+    md.add("x-a", "tail")
+    assert md.popitem() == ("x-a", "tail")
+    assert md.getall("x-a") == [f"val{i}" for i in range(400)]
+    assert len(md) == 800
+
+
 @pytest.mark.expensive
 def test_getall_in_insertion_order_after_mixed_mutations(
     any_multidict_class: type[MultiDict[str]],

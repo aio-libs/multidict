@@ -178,6 +178,21 @@ def test_multidict_popitem_str(
 
 
 @pytest.mark.benchmark_shard_2
+def test_multidict_popitem_str_many_duplicates(
+    benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
+) -> None:
+    # One key's duplicates share a probe chain and popitem() takes the
+    # last of them, so the whole chain is between it and the first slot.
+    md_base = any_multidict_class(("x-a", str(i)) for i in range(2000))
+
+    @benchmark
+    def _run() -> None:
+        md = md_base.copy()
+        for _ in range(2000):
+            md.popitem()
+
+
+@pytest.mark.benchmark_shard_2
 def test_multidict_clear_str(
     benchmark: BenchmarkFixture, any_multidict_class: type[MultiDict[str]]
 ) -> None:

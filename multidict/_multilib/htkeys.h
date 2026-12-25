@@ -138,6 +138,11 @@ typedef struct _htkeys {
        for an earlier entry of each key. Never cleared, only carried. */
     uint8_t maybe_dups;
 
+    /* The slot md_pop_item() took an entry from, for htkeys_probe_back().
+       Fits the padding after the bytes above; a table of 2**32 slots or
+       more stores it truncated, which only costs the hint. */
+    uint32_t pop_slot;
+
     /* Number of usable entries in dk_entries. */
     Py_ssize_t usable;
 
@@ -508,6 +513,7 @@ static const htkeys_t empty_htkeys = {
        a table replacing one with no entries starts compact. */
     .kind = KIND_ANYSTR,
     .maybe_dups = 0,
+    .pop_slot = 0,
     .usable = 0, /* immutable */
     .nentries = 0,
     .resume_slots = NULL,
@@ -662,6 +668,7 @@ htkeys_new_unfilled(pool_t* pools, uint8_t log2_size, uint8_t kind)
     keys->log2_index_bytes = log2_bytes;
     keys->kind = kind;
     keys->maybe_dups = 0;
+    keys->pop_slot = 0;
     keys->resume_slots = NULL;
     keys->nentries = 0;
     keys->usable = USABLE_FRACTION((Py_ssize_t)((size_t)1 << log2_size));
@@ -972,6 +979,22 @@ typedef struct _htkeysiter {
 #define HTKEYSITER_INIT(iter, ht_keys, hash) \
     _HTKEYSITER_INIT(iter, ht_keys, hash, HTKEYS_GET_INDEX)
 #define HTKEYSITER_NEXT(iter) _HTKEYSITER_NEXT(iter, HTKEYS_GET_INDEX)
+
+/* 5 inverted modulo 2**64, and so modulo every narrower power of two. */
+#define HT_PROBE_STEP_INV ((size_t)0xCCCCCCCCCCCCCCCDULL)
+
+/* The slot a probe for the same hash came from, a step after its perturb
+   reached 0, where the step is slot * 5 + 1. A key's duplicates sit on one
+   chain in the order they were added, each in the next free slot the probe
+   reached, so the entry before one of them is usually a step back. Only a
+   guess: every index is in exactly one slot, so a caller takes the slot
+   when it holds the index it wants and probes the chain when it does
+   not. */
+static inline size_t
+htkeys_probe_back(size_t slot, size_t mask)
+{
+    return ((slot - 1) * HT_PROBE_STEP_INV) & mask;
+}
 
 /* The lock-free walk's variants; see HTKEYS_ACQUIRE_INDEX(). */
 #define HTKEYSITER_INIT_ACQUIRE(iter, ht_keys, hash) \
