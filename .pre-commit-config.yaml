@@ -34,7 +34,7 @@ repos:
   rev: v0.16.10
   hooks:
   - id: ruff-check
-    # Uses the [tool.ruff] config in pyproject.toml. ``--fix`` is on
+    # Uses the config in .ruff.toml. ``--fix`` is on
     # so the ``I`` (import sorting) rule applies on commit; runs before
     # ruff-format. See:
     # https://docs.astral.sh/ruff/formatter/#conflicting-lint-rules
