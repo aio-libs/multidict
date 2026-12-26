@@ -289,8 +289,8 @@ _md_eq_to_mapping_locked(MultiDictObject* md, PyObject* other)
         return -1;
     }
     md_unique_keys_state_t unique_state = {seen_keys, 0};
-    Py_ssize_t unique_len = md_walk_all(md, false, _md_unique_keys_visit,
-                                        &unique_state);
+    Py_ssize_t unique_len =
+        md_walk_all(md, false, _md_unique_keys_visit, &unique_state);
     Py_DECREF(seen_keys);
     if (UNLIKELY(unique_len < 0)) {
         return -1;
