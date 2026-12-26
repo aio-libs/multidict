@@ -2369,7 +2369,6 @@ def test_items_contains_reads_other_objects_by_subscript(
         {"a", "b"} in md.items()  # type: ignore[operator]
 
 
-@pytest.mark.c_extension
 def test_repr_raises_when_mutated_during_iteration() -> None:
     """`repr()` of a MultiDict whose value mutates it mid-iteration raises
     RuntimeError (and, in the C extension, must not leak the writer)."""
@@ -2384,6 +2383,88 @@ def test_repr_raises_when_mutated_during_iteration() -> None:
     md.add("k2", Evil())
     with pytest.raises(RuntimeError, match="changed during iteration"):
         repr(md)
+
+
+@pytest.mark.parametrize("view", ("items", "values"))
+def test_view_repr_raises_when_a_value_mutates(
+    any_multidict_class: type[MultiDict[object]], view: str
+) -> None:
+    """A view's `repr()` reports a value's own `__repr__()` mutating the
+    multidict, instead of listing pairs it no longer holds."""
+    md: MultiDict[object] = any_multidict_class()
+
+    class Evil:
+        def __repr__(self) -> str:
+            md.add("x", 1)
+            return "e"
+
+    md.add("k", Evil())
+    md.add("k2", Evil())
+    views: dict[str, Callable[[], object]] = {"items": md.items, "values": md.values}
+    with pytest.raises(RuntimeError, match="changed during iteration"):
+        repr(views[view]())
+
+
+def test_keys_view_repr_raises_when_a_key_mutates(
+    case_sensitive_multidict_class: type[MultiDict[int]],
+) -> None:
+    """The keys view's `repr()` reports a key's own `__repr__()` mutating
+    the multidict. Case-sensitive only: a `CIMultiDict` reprs the `istr`
+    it builds from the key, not the key."""
+    md: MultiDict[int] = case_sensitive_multidict_class()
+
+    class EvilKey(str):
+        def __repr__(self) -> str:
+            md.add("x", 1)
+            return str.__repr__(self)
+
+    # the quote keeps the C repr off the fast path that skips repr()
+    md.add(EvilKey("k'"), 1)
+    md.add(EvilKey("k2'"), 2)
+    with pytest.raises(RuntimeError, match="changed during iteration"):
+        repr(md.keys())
+
+
+@pytest.mark.parametrize("matches", (False, True))
+def test_values_view_contains_when_a_comparison_mutates(
+    any_multidict_class: type[MultiDict[object]], matches: bool
+) -> None:
+    """`value in md.values()` reports the compared value's `__eq__()`
+    mutating the multidict, instead of answering from the old table. A
+    match is still answered, since the scan stops at it before it could
+    notice, as the C fallback iteration does."""
+    md: MultiDict[object] = any_multidict_class()
+
+    class Evil:
+        def __eq__(self, other: object) -> bool:
+            md.add("x", 1)
+            return matches
+
+    md.add("k", Evil())
+    md.add("k2", Evil())
+    if matches:
+        assert Evil() in md.values()
+    else:
+        with pytest.raises(RuntimeError, match="changed during iteration"):
+            Evil() in md.values()
+
+
+def test_keys_view_ror_raises_when_a_key_mutates(
+    case_sensitive_multidict_class: type[MultiDict[int]],
+) -> None:
+    """`other | md.keys()` reports a key's own `__hash__()` mutating the
+    multidict. Case-sensitive only, as the keys view's `repr()` is."""
+    md: MultiDict[int] = case_sensitive_multidict_class()
+
+    class EvilKey(str):
+        def __hash__(self) -> int:
+            md.add("x", 1)
+            return str.__hash__(self)
+
+    md.add(EvilKey("k"), 1)
+    md.add(EvilKey("k2"), 2)
+    with pytest.raises(RuntimeError, match="changed during iteration"):
+        set() | md.keys()
 
 
 @pytest.mark.c_extension
@@ -4123,7 +4204,8 @@ def test_pure_python_repr_reentrant_thread_safety() -> None:
     """`repr()` calling back into the same, already-locked multidict must
     not deadlock: the per-instance lock is an RLock precisely so a
     callback like this (a value's own `__repr__` mutating the multidict
-    it's part of) can still acquire it from the same thread."""
+    it's part of) can still acquire it from the same thread. The add()
+    goes through, and repr() then reports the mutation it made."""
     md: _pure.MultiDict[object] = _pure.MultiDict()
 
     class Evil:
@@ -4133,7 +4215,9 @@ def test_pure_python_repr_reentrant_thread_safety() -> None:
 
     md.add("k", Evil())
     md.add("k2", Evil())
-    assert isinstance(repr(md), str)
+    with pytest.raises(RuntimeError, match="changed during iteration"):
+        repr(md)
+    assert len(md) > 2
 
 
 def test_pure_python_extend_reentrant_no_deadlock() -> None:
