@@ -1,1 +1,1 @@
-Fixed equality between a mapping that holds several values per key and a plain mapping, so repeated pairs no longer hide an extra key in the mapping.
+Fixed equality between a key with repeated values and a plain mapping so repeated pairs no longer hide an extra key in the mapping.
