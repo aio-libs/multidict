@@ -1214,8 +1214,10 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
 
     def copy(self) -> Self:
         """Return a copy of itself."""
-        cls = self.__class__
-        return cls(self)
+        # Don't call __init__ of a subclass, it may have another signature.
+        ret = self.__class__.__new__(self.__class__)
+        MultiDict.__init__(ret, self)
+        return ret
 
     __copy__ = copy
 
@@ -1778,7 +1780,7 @@ class MultiDictProxy(_CSMixin, MultiMapping[_V]):
 
     def copy(self) -> MultiDict[_V]:
         """Return a copy of itself."""
-        return MultiDict(self._md)
+        return self._md.copy()
 
 
 class CIMultiDictProxy(_CIMixin, MultiDictProxy[_V]):
@@ -1798,7 +1800,7 @@ class CIMultiDictProxy(_CIMixin, MultiDictProxy[_V]):
 
     def copy(self) -> CIMultiDict[_V]:
         """Return a copy of itself."""
-        return CIMultiDict(self._md)
+        return cast(CIMultiDict[_V], self._md.copy())
 
 
 def getversion(md: MultiDict[object] | MultiDictProxy[object]) -> int:
