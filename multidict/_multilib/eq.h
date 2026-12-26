@@ -251,6 +251,32 @@ _md_eq_to_mapping_visit(void* user_data, PyObject* identity, Py_hash_t hash,
     return _md_eq_to_mapping_match(state, value, other_value);
 }
 
+typedef struct _md_unique_keys_state {
+    PyObject* seen;
+    Py_ssize_t count;
+} md_unique_keys_state_t;
+
+static int
+_md_unique_keys_visit(void* user_data, PyObject* identity, Py_hash_t hash,
+                      PyObject* key, PyObject* value)
+{
+    (void)hash;
+    (void)key;
+    (void)value;
+    md_unique_keys_state_t* state = (md_unique_keys_state_t*)user_data;
+    int contains = PySet_Contains(state->seen, identity);
+    if (UNLIKELY(contains < 0)) {
+        return -1;
+    }
+    if (!contains) {
+        if (UNLIKELY(PySet_Add(state->seen, identity) < 0)) {
+            return -1;
+        }
+        state->count++;
+    }
+    return 1;
+}
+
 static int
 _md_eq_to_mapping_locked(MultiDictObject* md, PyObject* other)
 {
@@ -258,7 +284,18 @@ _md_eq_to_mapping_locked(MultiDictObject* md, PyObject* other)
     if (UNLIKELY(other_len < 0)) {
         return -1;
     }
-    if (md_len(md) != other_len) {
+    PyObject* seen_keys = PySet_New(NULL);
+    if (UNLIKELY(seen_keys == NULL)) {
+        return -1;
+    }
+    md_unique_keys_state_t unique_state = {seen_keys, 0};
+    Py_ssize_t unique_len = md_walk_all(md, false, _md_unique_keys_visit,
+                                        &unique_state);
+    Py_DECREF(seen_keys);
+    if (UNLIKELY(unique_len < 0)) {
+        return -1;
+    }
+    if (unique_state.count != other_len) {
         return 0;
     }
 

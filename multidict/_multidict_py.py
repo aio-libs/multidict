@@ -1150,7 +1150,7 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
                 ):
                     return False
             return True
-        if self._used != len(other):
+        if len(self.keys()) != len(other):
             return False
         for k, v in self.items():
             nv = other.get(k, sentinel)
