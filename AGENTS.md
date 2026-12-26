@@ -618,7 +618,7 @@ Design tests so every line runs:
 
 ## Code style
 
-- `pyproject.toml` sets `[tool.ruff]` `target-version = "py311"` with
+- `.ruff.toml` sets `target-version = "py311"` with
   the `UP` (pyupgrade) and `I` (import sorting) lint groups enabled.
   Do not enable other lint groups as a drive-by; that is its own PR.
 - Minimum Python is **3.11**. Match the surrounding file's import
