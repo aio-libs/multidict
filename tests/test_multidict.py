@@ -612,6 +612,12 @@ class BaseMultiDictTest:
 
         assert d1 != d2
 
+    def test_eq_mapping_with_duplicate_pairs(self, cls: type[MultiDict[str]]) -> None:
+        d = cls([("tag", "blue"), ("tag", "blue")])
+        assert d != {"tag": "blue", "page": "2"}
+        assert {"tag": "blue", "page": "2"} != d
+        assert d == {"tag": "blue"}
+
     def test_eq_other_mapping_contains_more_keys(
         self,
         cls: type[MultiDict[str]],
