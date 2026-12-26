@@ -4662,8 +4662,20 @@ def test_items_iter_key_finalizer_mutates(
         lambda d: next(iter(d.items()))[0],
         lambda d: next(iter(d.to_dict())),
         lambda d: d.popitem()[0],
+        lambda d: next(iter(d.keys() & {"token"})),
+        lambda d: next(iter(set() | d.keys())),
+        lambda d: next(iter(d.items() & {("token", 1)}))[0],
     ],
-    ids=["iter", "keys", "items", "to_dict", "popitem"],
+    ids=[
+        "iter",
+        "keys",
+        "items",
+        "to_dict",
+        "popitem",
+        "keys_and",
+        "keys_ror",
+        "items_and",
+    ],
 )
 def test_ci_key_ignores_str_subclass_dunder_str(
     case_insensitive_multidict_class: type[CIMultiDict[int]],
