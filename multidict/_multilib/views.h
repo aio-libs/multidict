@@ -610,6 +610,11 @@ _itemsview_lookup(itemsview_setop_t* st, PyObject* identity, PyObject* key,
             } else if (found == 0) {
                 found = PySet_Contains(st->matched, lookup);
             }
+        } else if (found == 0 && PyDict_GET_SIZE(st->index) == 0 &&
+                   UNLIKELY(PyObject_Hash(lookup) == -1)) {
+            /* Popping from an empty dict never hashes the key, so an
+               unhashable value would go unnoticed. */
+            found = -1;
         }
     } else {
         found = PyDict_Contains(st->index, lookup);
