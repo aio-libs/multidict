@@ -1,0 +1,2 @@
+Fixed bulk updates rejecting key/value pairs read from iterators or dictionary
+views -- by :user:`shencike`.
