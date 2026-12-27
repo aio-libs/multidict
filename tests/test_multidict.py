@@ -162,6 +162,53 @@ def test_multidict_proxy_subclass_init_is_called(
     assert p == md
 
 
+@pytest.mark.parametrize("method", ("extend", "update", "merge"))
+def test_bulk_method_accepts_iterable_pairs(
+    any_multidict_class: type[MultiDict[str]], method: str
+) -> None:
+    d = any_multidict_class()
+    row = {"name": "size", "value": "42"}
+    getattr(d, method)([row.values(), iter(("color", "red"))])
+    assert list(d.items()) == [("size", "42"), ("color", "red")]
+
+
+@pytest.mark.parametrize("row", [(), ("key",)])
+def test_short_iterable_pair(
+    any_multidict_class: type[MultiDict[str]], row: tuple[str, ...]
+) -> None:
+    with pytest.raises(ValueError, match=f"has length {len(row)}; 2 is required"):
+        any_multidict_class([iter(row)])  # type: ignore[list-item]
+
+
+def test_iterable_pair_preserves_reader_error(
+    any_multidict_class: type[MultiDict[str]],
+) -> None:
+    def read_row() -> Iterator[str]:
+        yield "name"
+        raise LookupError("row unavailable")
+
+    with pytest.raises(LookupError, match="row unavailable"):
+        any_multidict_class([read_row()])  # type: ignore[list-item]
+
+
+def test_iterable_pair_preserves_iter_error(
+    any_multidict_class: type[MultiDict[str]],
+) -> None:
+    class UnavailableRow:
+        def __iter__(self) -> Iterator[str]:
+            raise TypeError("row unavailable")
+
+    with pytest.raises(TypeError, match="row unavailable"):
+        any_multidict_class([UnavailableRow()])  # type: ignore[list-item]
+
+
+def test_long_iterable_pair(any_multidict_class: type[MultiDict[str]]) -> None:
+    row = iter(("key", "value", "extra", "untouched"))
+    with pytest.raises(ValueError, match="more than 2 elements"):
+        any_multidict_class([row])  # type: ignore[list-item]
+    assert next(row) == "untouched"
+
+
 class KeysOnlyMapping:
     """The mapping protocol as dict() reads it: keys() and __getitem__()."""
 

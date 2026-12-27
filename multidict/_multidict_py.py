@@ -1268,6 +1268,19 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
                 except TypeError:
                     yield 0
                 for pos, item in enumerate(arg):
+                    if (
+                        type(item) not in (tuple, list)
+                        and not hasattr(type(item), "__getitem__")
+                        and isinstance(item, Iterable)
+                    ):
+                        # One extra item rules out a pair without exhausting the row.
+                        row = tuple(itertools.islice(item, 3))
+                        if len(row) == 3:
+                            raise ValueError(
+                                f"multidict update sequence element #{pos} "
+                                "has more than 2 elements; 2 is required"
+                            )
+                        item = cast(tuple[str, _V], row)
                     if not len(item) == 2:
                         raise ValueError(
                             f"multidict update sequence element #{pos} "
