@@ -832,6 +832,43 @@ _err_cannot_fetch(Py_ssize_t i, const char* name)
                  name);
 }
 
+static int
+_md_parse_iter_pair(Py_ssize_t i, PyObject* item, PyObject** pkey,
+                    PyObject** pvalue)
+{
+    PyObject* iter = PyObject_GetIter(item);
+    if (iter == NULL) {
+        return -1;
+    }
+    PyObject* extra = NULL;
+    PyObject** outputs[] = {pkey, pvalue, &extra};
+    Py_ssize_t n = 0;
+    int status = 0;
+    for (; n < 3; n++) {
+        status = PyIter_NextItem(iter, outputs[n]);
+        if (status <= 0) {
+            break;
+        }
+    }
+    Py_DECREF(iter);
+    if (status < 0) {
+        return -1;
+    }
+    if (n < 2) {
+        _err_bad_length(i, n);
+        return -1;
+    }
+    if (extra != NULL) {
+        Py_DECREF(extra);
+        PyErr_Format(PyExc_ValueError,
+                     "multidict update sequence element #%zd "
+                     "has more than 2 elements; 2 is required",
+                     i);
+        return -1;
+    }
+    return 0;
+}
+
 static inline int
 _md_parse_item(Py_ssize_t i, PyObject* item, PyObject** pkey,
                PyObject** pvalue)
@@ -851,7 +888,12 @@ _md_parse_item(Py_ssize_t i, PyObject* item, PyObject** pkey,
     }
 
     if (UNLIKELY(!PySequence_Check(item))) {
-        _err_not_sequence(i);
+        if (PyMapping_Check(item) ||
+            PyType_GetSlot(Py_TYPE(item), Py_tp_iter) == NULL) {
+            _err_not_sequence(i);
+        } else if (_md_parse_iter_pair(i, item, pkey, pvalue) == 0) {
+            return 0;
+        }
         goto fail;
     }
     n = PySequence_Size(item);
