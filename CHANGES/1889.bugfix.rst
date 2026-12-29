@@ -1,0 +1,2 @@
+Fixed the pure Python constructors of ``MultiDict`` and ``CIMultiDict`` to accept
+``cls`` as a keyword argument -- by :user:`kaushalrog`.
