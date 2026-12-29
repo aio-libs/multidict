@@ -1018,7 +1018,7 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
     # is always created (not just under free-threading): update()/
     # extend()/merge()/clear()/popitem() need it on every build, since
     # their race isn't free-threading-specific -- see `_locked_always`.
-    def __new__(cls, *args: object, **kwargs: object) -> Self:
+    def __new__(cls, /, *args: object, **kwargs: object) -> Self:
         self = super().__new__(cls)
         self._lock = threading.RLock()
         return self
