@@ -192,9 +192,8 @@ static int
 _view_is_iterable(PyObject* other)
 {
     PyTypeObject* tp = Py_TYPE(other);
-    return tp->tp_iter != NULL
-           || (tp->tp_as_sequence != NULL
-               && tp->tp_as_sequence->sq_item != NULL);
+    return tp->tp_iter != NULL ||
+           (tp->tp_as_sequence != NULL && tp->tp_as_sequence->sq_item != NULL);
 }
 
 static PyObject*
