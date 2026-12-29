@@ -239,6 +239,11 @@ class _Iter(Generic[_T]):
         return self._size
 
 
+def _is_iterable(other: object) -> bool:
+    cls = type(other)
+    return hasattr(cls, "__iter__") or hasattr(cls, "__getitem__")
+
+
 class _ViewBase(Generic[_V]):
     def __init__(
         self,
@@ -314,10 +319,9 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
     @_locked_md_pair
     def __and__(self, other: Iterable[Any]) -> set[tuple[str, _V]]:  # type: ignore[misc]
         ret = set()
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         for arg in it:
             item = self._parse_item(arg)
             if item is None:
@@ -340,10 +344,9 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
     @_locked_md_pair
     def __rand__(self, other: Iterable[_T]) -> set[_T]:
         ret = set()
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         for arg in it:
             item = self._parse_item(arg)
             if item is None:
@@ -427,52 +430,46 @@ class _ItemsView(_ViewBase[_V], ItemsView[str, _V]):
 
     @_locked_md_pair
     def __or__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         return self._setop(it, False, False, True)
 
     @_locked_md_pair
     def __ror__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         return self._setop(it, True, False, True)
 
     @_locked_md_pair
     def __sub__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         return self._setop(it, False, True, False)
 
     @_locked_md_pair
     def __rsub__(self, other: Iterable[_T]) -> set[_T]:
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         # only other's items survive
         return cast(set[_T], self._setop(it, True, True, False))
 
     @_locked_md_pair
     def __xor__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
         # as dict views do, other's items are deduplicated first
-        try:
-            rgt = set(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        rgt = set(other)
         return self._setop(rgt, False, True, True)
 
     @_locked_md_pair
     def __rxor__(self, other: Iterable[_T]) -> set[tuple[str, _V] | _T]:
-        try:
-            rgt = set(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        rgt = set(other)
         return self._setop(rgt, True, True, True)
 
     @_locked_md_pair
@@ -581,10 +578,9 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
     @_locked_md_pair
     def __and__(self, other: Iterable[object]) -> set[str]:
         ret = set()
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         for key in it:
             if not isinstance(key, str):
                 continue
@@ -599,10 +595,9 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
     @_locked_md_pair
     def __rand__(self, other: Iterable[_T]) -> set[_T]:
         ret = set()
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         for key in it:
             if not isinstance(key, str):
                 continue
@@ -613,10 +608,9 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
     @_locked_md_pair
     def __or__(self, other: Iterable[_T]) -> set[str | _T]:
         ret: set[str | _T] = set(self)
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         for key in it:
             if not isinstance(key, str):
                 ret.add(key)
@@ -647,10 +641,9 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
     @_locked_md_pair
     def __sub__(self, other: Iterable[object]) -> set[str]:
         ret = set(self)
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         for key in it:
             if not isinstance(key, str):
                 continue
@@ -665,10 +658,9 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
     @_locked_md_pair
     def __rsub__(self, other: Iterable[_T]) -> set[_T]:
         ret: set[_T] = set()
-        try:
-            it = iter(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        it = iter(other)
         for key in it:
             if not isinstance(key, str) or key not in self._md:
                 ret.add(key)
@@ -676,10 +668,9 @@ class _KeysView(_ViewBase[_V], KeysView[str]):
 
     @_locked_md_pair
     def __xor__(self, other: Iterable[_T]) -> set[str | _T]:
-        try:
-            rgt = set(other)
-        except TypeError:
+        if not _is_iterable(other):
             return NotImplemented
+        rgt = set(other)
         ret: set[str | _T] = self - rgt  # type: ignore[assignment]
         ret |= rgt - self
         return ret
