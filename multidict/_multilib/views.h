@@ -188,6 +188,14 @@ multidict_view_richcompare(_Multidict_ViewObject* self, PyObject* other,
 }
 
 /* The answer of a set operator to an operand it cannot iterate over. */
+static int
+_view_is_iterable(PyObject* other)
+{
+    PyTypeObject* tp = Py_TYPE(other);
+    return tp->tp_iter != NULL ||
+           (tp->tp_as_sequence != NULL && tp->tp_as_sequence->sq_item != NULL);
+}
+
 static PyObject*
 _type_error_to_notimplemented(void)
 {
@@ -258,9 +266,12 @@ _view_xor(_Multidict_ViewObject* self, PyObject* other, bool reflected)
     PyObject* ret = NULL;
     PyObject* tmp1 = NULL;
     PyObject* tmp2 = NULL;
+    if (!_view_is_iterable(other)) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     PyObject* rht = PySet_New(other);
     if (UNLIKELY(rht == NULL)) {
-        return _type_error_to_notimplemented();
+        return NULL;
     }
     tmp1 = PyNumber_Subtract((PyObject*)self, rht);
     if (UNLIKELY(tmp1 == NULL)) {
@@ -427,9 +438,12 @@ _itemsview_and(_Multidict_ViewObject* self, PyObject* other, bool reflected)
     PyObject* matches = NULL;
     int st;
 
+    if (!_view_is_iterable(other)) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     PyObject* iter = PyObject_GetIter(other);
     if (UNLIKELY(iter == NULL)) {
-        return _type_error_to_notimplemented();
+        return NULL;
     }
     ret = PySet_New(NULL);
     if (UNLIKELY(ret == NULL)) {
@@ -719,9 +733,12 @@ COLD static PyObject*
 _itemsview_setop(_Multidict_ViewObject* self, PyObject* other, bool reflected,
                  bool pop, bool add_unmatched)
 {
+    if (!_view_is_iterable(other)) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     PyObject* iter = PyObject_GetIter(other);
     if (UNLIKELY(iter == NULL)) {
-        return _type_error_to_notimplemented();
+        return NULL;
     }
     bool xor = pop && add_unmatched;
     itemsview_setop_t st = {PyDict_New(),
@@ -808,9 +825,12 @@ multidict_itemsview_nb_subtract(PyObject* lft, PyObject* rht)
 static PyObject*
 _itemsview_xor(_Multidict_ViewObject* self, PyObject* other, bool reflected)
 {
+    if (!_view_is_iterable(other)) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     PyObject* rht = PySet_New(other);
     if (UNLIKELY(rht == NULL)) {
-        return _type_error_to_notimplemented();
+        return NULL;
     }
     PyObject* ret = _itemsview_setop(self, rht, reflected, true, true);
     Py_DECREF(rht);
@@ -1042,9 +1062,12 @@ _keysview_filter(_Multidict_ViewObject* self, PyObject* other, bool reflected,
     PyObject* own = NULL;
     PyObject* ret = NULL;
     int st;
+    if (!_view_is_iterable(other)) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     PyObject* iter = PyObject_GetIter(other);
     if (UNLIKELY(iter == NULL)) {
-        return _type_error_to_notimplemented();
+        return NULL;
     }
     ret = PySet_New(subtract ? (PyObject*)self : NULL);
     if (UNLIKELY(ret == NULL)) {
@@ -1103,9 +1126,12 @@ _keysview_missing(_Multidict_ViewObject* self, PyObject* other, bool with_self)
     PyObject* key = NULL;
     PyObject* ret = NULL;
     int st;
+    if (!_view_is_iterable(other)) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     PyObject* iter = PyObject_GetIter(other);
     if (UNLIKELY(iter == NULL)) {
-        return _type_error_to_notimplemented();
+        return NULL;
     }
     ret = PySet_New(with_self ? (PyObject*)self : NULL);
     if (UNLIKELY(ret == NULL)) {
@@ -1167,12 +1193,11 @@ _keysview_or_rht(_Multidict_ViewObject* self, PyObject* other)
     PyObject* key = NULL;
     PyObject* tmp_set = NULL;
     int st;
+    if (!_view_is_iterable(other)) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     PyObject* ret = PySet_New(other);
     if (UNLIKELY(ret == NULL)) {
-        if (PyErr_ExceptionMatches(PyExc_TypeError)) {
-            PyErr_Clear();
-            Py_RETURN_NOTIMPLEMENTED;
-        }
         goto fail;
     }
     iter = PyObject_GetIter(ret);
