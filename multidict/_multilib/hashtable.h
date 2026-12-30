@@ -2447,7 +2447,23 @@ _md_pop_item_locked(MultiDictObject* md)
     htkeysiter_t iter;
     HTKEYSITER_INIT(&iter, keys, hash);
 
-    for (; iter.index != pos; HTKEYSITER_NEXT(&iter)) {
+    /* The slot holding `pos`. A key's duplicates share a chain in index
+       order and this takes the last of them, so probing the chain from
+       its first slot walks past every earlier one, and draining a key of
+       n of them costs O(n^2) probe steps. Step back from the slot the
+       previous pop took instead, and probe only when that misses. A
+       table of its own is not worth remembering, so a key found in its
+       first slot leaves the hint to whichever one is paying. */
+    size_t slot = htkeys_probe_back(keys->pop_slot, iter.mask);
+    if (HTKEYS_GET_INDEX(keys, keys->log2_size, (Py_ssize_t)slot) == pos) {
+        keys->pop_slot = (uint32_t)slot;
+    } else {
+        for (; iter.index != pos; HTKEYSITER_NEXT(&iter)) {
+        }
+        slot = iter.slot;
+        if (slot != ((size_t)hash & iter.mask)) {
+            keys->pop_slot = (uint32_t)slot;
+        }
     }
     MD_WATCH_RECORD(md,
                     MultiDict_EVENT_DELETED,
@@ -2477,10 +2493,10 @@ _md_pop_item_locked(MultiDictObject* md)
     PyObject* key;
     PyObject* value;
     if (kind_is_compact(kind)) {
-        _md_unlink_at_compact(md, iter.slot, entry, &identity, &key, &value);
+        _md_unlink_at_compact(md, slot, entry, &identity, &key, &value);
     } else {
         _md_unlink_at_anystr(
-            md, iter.slot, as_anystr(entry), &identity, &key, &value);
+            md, slot, as_anystr(entry), &identity, &key, &value);
     }
     bump_version(md);
     ASSERT_CONSISTENT(md);
