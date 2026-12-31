@@ -1,0 +1,4 @@
+Fixed pure-Python :meth:`~multidict.MultiDictProxy.copy` losing the
+type of the proxied multidict and its case-insensitive lookups.
+Copies preserve subclasses without calling their constructors, matching
+the C extension -- by :user:`savealamb`.

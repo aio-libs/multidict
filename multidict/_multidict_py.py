@@ -1019,6 +1019,10 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
     # extend()/merge()/clear()/popitem() need it on every build, since
     # their race isn't free-threading-specific -- see `_locked_always`.
     def __new__(cls, *args: object, **kwargs: object) -> Self:
+        return cls._allocate()
+
+    @classmethod
+    def _allocate(cls) -> Self:
         self = super().__new__(cls)
         self._lock = threading.RLock()
         return self
@@ -1212,10 +1216,14 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         self._add_with_hash(_Entry(hash_, identity, key, value))
         self._incr_version()
 
+    @_locked_always
     def copy(self) -> Self:
         """Return a copy of itself."""
-        cls = self.__class__
-        return cls(self)
+        # Preserve the concrete type without running subclass constructors.
+        ret = self._allocate()
+        ret._incr_version()
+        ret._from_md(self)
+        return ret
 
     __copy__ = copy
 
@@ -1778,7 +1786,7 @@ class MultiDictProxy(_CSMixin, MultiMapping[_V]):
 
     def copy(self) -> MultiDict[_V]:
         """Return a copy of itself."""
-        return MultiDict(self._md)
+        return self._md.copy()
 
 
 class CIMultiDictProxy(_CIMixin, MultiDictProxy[_V]):
@@ -1798,7 +1806,7 @@ class CIMultiDictProxy(_CIMixin, MultiDictProxy[_V]):
 
     def copy(self) -> CIMultiDict[_V]:
         """Return a copy of itself."""
-        return CIMultiDict(self._md)
+        return cast(CIMultiDict[_V], self._md.copy())
 
 
 def getversion(md: MultiDict[object] | MultiDictProxy[object]) -> int:
