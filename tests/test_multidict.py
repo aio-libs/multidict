@@ -4980,3 +4980,30 @@ def test_pure_python_keys_view_op_holds_proxy_target_lock() -> None:
     proxy = _pure.MultiDictProxy(CustomKeys(a=1))
     assert _pure.MultiDict(a=1, b=2).keys() & proxy == {"a"}
     assert held == [_pure._FREE_THREADED]
+
+
+@pytest.mark.parametrize("view", ("items", "keys", "values"))
+def test_exhausted_iterator_stays_exhausted_after_mutation(
+    case_sensitive_multidict_class: type[MultiDict[str]], view: str
+) -> None:
+    """An iterator that has already run out keeps raising StopIteration when
+    the mapping changes afterwards, the way dict's iterators do."""
+    md = case_sensitive_multidict_class([("a", "1"), ("b", "2")])
+    it = iter(getattr(md, view)())
+    assert list(it)
+    md.add("c", "3")
+    with pytest.raises(StopIteration):
+        next(it)
+
+
+@pytest.mark.parametrize("view", ("items", "keys", "values"))
+def test_exhausted_reverse_iterator_stays_exhausted_after_mutation(
+    case_sensitive_multidict_class: type[MultiDict[str]], view: str
+) -> None:
+    """The same holds for the reversed views."""
+    md = case_sensitive_multidict_class([("a", "1"), ("b", "2")])
+    it = reversed(getattr(md, view)())
+    assert list(it)
+    md.add("c", "3")
+    with pytest.raises(StopIteration):
+        next(it)

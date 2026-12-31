@@ -1,0 +1,3 @@
+Fixed the C extension raising ``RuntimeError`` instead of ``StopIteration``
+when an iterator that had already run out was used again after its mapping
+changed -- by :user:`dsribalaji`.
