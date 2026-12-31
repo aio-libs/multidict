@@ -15,6 +15,7 @@ typedef struct multidict_iter {
     Py_ssize_t pos;       // the next entry to look at
     uint64_t version;
     int reverse;
+    int finished;      // ran out once; stays exhausted even if md changes
     PyObject* result;  // items iterator: the last tuple handed out
 } MultidictIter;
 
@@ -42,6 +43,7 @@ _init_iter(MultidictIter* it, MultiDictObject* md, int reverse)
 
     it->md = md;
     it->reverse = reverse;
+    it->finished = 0;
     it->result = NULL;
     Py_BEGIN_CRITICAL_SECTION(md);
     it->pos = reverse ? md->keys->nentries - 1 : 0;
@@ -56,6 +58,12 @@ static inline int
 _iter_next_entry(MultidictIter* self, entry_t** pentry)
 {
     MultiDictObject* md = self->md;
+    /* dict's iterators keep raising StopIteration once they run out, even
+       when the mapping is changed afterwards (PEP 234); md_check_version()
+       below would otherwise turn that into RuntimeError. */
+    if (UNLIKELY(self->finished)) {
+        return 0;
+    }
     if (UNLIKELY(md_check_version(md, self->version) < 0)) {
         return -1;
     }
@@ -73,6 +81,7 @@ _iter_next_entry(MultidictIter* self, entry_t** pentry)
                     return 1;
                 }
             }
+            self->finished = 1;
             return 0;
         }
         for (; self->pos < keys->nentries; ++self->pos) {
@@ -83,6 +92,7 @@ _iter_next_entry(MultidictIter* self, entry_t** pentry)
                 return 1;
             }
         }
+        self->finished = 1;
         return 0;
     }
     anystr_entry_t* entries = HTKEYS_ANYSTR_ENTRIES(keys);
@@ -95,6 +105,7 @@ _iter_next_entry(MultidictIter* self, entry_t** pentry)
                 return 1;
             }
         }
+        self->finished = 1;
         return 0;
     }
     for (; self->pos < keys->nentries; ++self->pos) {
@@ -105,6 +116,7 @@ _iter_next_entry(MultidictIter* self, entry_t** pentry)
             return 1;
         }
     }
+    self->finished = 1;
     return 0;
 }
 
@@ -117,6 +129,9 @@ COLD static PyObject*
 _iter_next_first_key(MultidictIter* self)
 {
     MultiDictObject* md = self->md;
+    if (UNLIKELY(self->finished)) {
+        return NULL;
+    }
     if (UNLIKELY(md_check_version(md, self->version) < 0)) {
         return NULL;
     }
@@ -151,6 +166,7 @@ _iter_next_first_key(MultidictIter* self)
             return md_ensure_key(md, entry);  // last entry access
         }
     }
+    self->finished = 1;
     return NULL;
 }
 
