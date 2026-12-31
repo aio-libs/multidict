@@ -1019,6 +1019,10 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
     # extend()/merge()/clear()/popitem() need it on every build, since
     # their race isn't free-threading-specific -- see `_locked_always`.
     def __new__(cls, *args: object, **kwargs: object) -> Self:
+        return cls._allocate()
+
+    @classmethod
+    def _allocate(cls) -> Self:
         self = super().__new__(cls)
         self._lock = threading.RLock()
         return self
@@ -1212,11 +1216,13 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
         self._add_with_hash(_Entry(hash_, identity, key, value))
         self._incr_version()
 
+    @_locked_always
     def copy(self) -> Self:
         """Return a copy of itself."""
-        # Subclass constructors may require arguments.
-        ret = MultiDict.__new__(type(self))
-        MultiDict.__init__(ret, self)
+        # Preserve the concrete type without running subclass constructors.
+        ret = self._allocate()
+        ret._incr_version()
+        ret._from_md(self)
         return ret
 
     __copy__ = copy
