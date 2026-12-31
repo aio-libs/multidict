@@ -1214,8 +1214,8 @@ class MultiDict(_CSMixin, MutableMultiMapping[_V]):
 
     def copy(self) -> Self:
         """Return a copy of itself."""
-        # Don't call __init__ of a subclass, it may have another signature.
-        ret = self.__class__.__new__(self.__class__)
+        # Subclass constructors may require arguments.
+        ret = MultiDict.__new__(type(self))
         MultiDict.__init__(ret, self)
         return ret
 

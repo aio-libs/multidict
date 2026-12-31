@@ -83,6 +83,22 @@ def test_copy_does_not_call_subclass_init(
         assert copied == {"key": "val"}
 
 
+@pytest.mark.parametrize("name", ("MultiDict", "CIMultiDict"))
+def test_copy_does_not_call_subclass_new(
+    multidict_module: types.ModuleType, name: str
+) -> None:
+    base = getattr(multidict_module, name)
+
+    class Sub(base):  # type: ignore[misc,valid-type]
+        def __new__(cls, items: dict[str, str]) -> "Sub":
+            return super().__new__(cls)  # type: ignore[no-any-return]
+
+    d = Sub({"key": "val"})
+    for copied in (d.copy(), getattr(multidict_module, f"{name}Proxy")(d).copy()):
+        assert type(copied) is Sub
+        assert copied == {"key": "val"}
+
+
 def test_create_multidict_proxy_from_nonmultidict(
     multidict_module: types.ModuleType,
 ) -> None:
